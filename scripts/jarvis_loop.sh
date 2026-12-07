@@ -40,12 +40,14 @@ if [ -z "$DATA" ]; then
   echo "[$(ts)] no messages since persona deploy ($CUTOFF), quiet cycle, skip" >> "$RUNLOG"; exit 0
 fi
 
-# 2. previous decision-log entry (state)
+# 2. previous decision-log entry, the live persona and the queue of unapplied proposals (state)
 PREV=$(awk '/^## /{c++} c==1{print} c==2{exit}' "$LOG")
+PERSONA=$($SSH "export LC_ALL=C; echo '123' | sudo -S -u postgres psql -d server-tg-pisunchik -t -A -c \"SELECT content FROM prompt_versions ORDER BY created_at DESC LIMIT 1;\"" 2>/dev/null | grep -vi 'locale\|\[sudo\]')
+QUEUE=$($SSH "cat /home/spedymax/tg-bot/data/loop_pending_fix.txt 2>/dev/null")
 
 # 3. analyze (claude as pure analyst — no tools)
-REPORT=$(printf '%s\n\n=== PREVIOUS DECISION ===\n%s\n\n=== MESSAGES SINCE CURRENT PERSONA DEPLOY (%s) — chronological, name|text; Jarvis=bot. A leading [↩ NAME: ...] marks what that message is replying to — use it to judge whether consecutive Jarvis lines answer DIFFERENT messages (not a double-reply). EVERY Jarvis reply below is the CURRENT persona, so anything wrong here is current behavior (not stale). ===\n%s\n' \
-  "$(cat "$REPO/docs/loop/analysis-prompt.md")" "$PREV" "$CUTOFF" "$DATA" \
+REPORT=$(printf '%s\n\n=== CURRENT PERSONA (live, from the DB) ===\n%s\n\n=== QUEUED PROPOSALS (not applied yet; do not propose these again) ===\n%s\n\n=== PREVIOUS DECISION ===\n%s\n\n=== MESSAGES SINCE CURRENT PERSONA DEPLOY (%s) — chronological, name|text; Jarvis=bot. A leading [↩ NAME: ...] marks what that message is replying to — use it to judge whether consecutive Jarvis lines answer DIFFERENT messages (not a double-reply). EVERY Jarvis reply below is the CURRENT persona, so anything wrong here is current behavior (not stale). ===\n%s\n' \
+  "$(cat "$REPO/docs/loop/analysis-prompt.md")" "$PERSONA" "${QUEUE:-none}" "$PREV" "$CUTOFF" "$DATA" \
   | "$CLAUDE" -p --model sonnet 2>>"$RUNLOG")
 if [ -z "$REPORT" ]; then echo "[$(ts)] empty report, abort" >> "$RUNLOG"; exit 1; fi
 
@@ -54,6 +56,40 @@ LOGBODY=$(printf '%s' "$REPORT" | awk '/^=== LOG ===/{f=1;next} /^=== DIGEST ===
 DIGEST=$(printf '%s' "$REPORT" | awk '/^=== DIGEST ===/{f=1;next} /^=== FIX ===/{f=0} f')
 FIX=$(printf '%s' "$REPORT" | awk '/^=== FIX ===/{f=1;next} f' | sed '/^[[:space:]]*none[[:space:]]*$/d')
 [ -z "$DIGEST" ] && DIGEST="Петля: цикл прошёл (детали в логе)."
+
+# 4.5. queue: keep unapplied proposals for 7 days instead of overwriting one slot every cycle
+MERGED=$(QUEUE="$QUEUE" FIX="$FIX" "$PY" - <<'PYEOF'
+import datetime, os, re
+today = datetime.date.today()
+def day(s):
+    try:
+        return datetime.date.fromisoformat(s)
+    except ValueError:
+        return today
+items = []
+for block in re.split(r"^---\s*$", os.environ["QUEUE"], flags=re.M):
+    lines = block.strip().splitlines()
+    if not lines:
+        continue
+    d = lines[0][1:].strip() if lines[0].startswith("#") else ""
+    body = "\n".join(lines[1:] if d else lines).strip()
+    if body and (today - day(d)).days < 7:
+        items.append((day(d).isoformat(), body))
+fix = os.environ["FIX"].strip()
+if fix and all(b != fix for _, b in items):
+    items.append((today.isoformat(), fix))
+print("\n---\n".join(f"# {d}\n{b}" for d, b in items))
+PYEOF
+)
+if [ -n "$MERGED" ]; then
+  LIST=$(printf '%s\n' "$MERGED" | awk '/^# [0-9]/{n++; getline; printf "%d) %s\n", n, substr($0, 1, 160)}')
+  DIGEST=$(printf '%s\n\nОчередь правок:\n%s\nответь «ок» — применю все, «ок 2» — только №2' "$DIGEST" "$LIST")
+fi
+
+if [ -n "${DRY_RUN:-}" ]; then
+  printf '=== REPORT ===\n%s\n\n=== QUEUE AFTER MERGE ===\n%s\n\n=== DIGEST ===\n%s\n' "$REPORT" "$MERGED" "$DIGEST"
+  exit 0
+fi
 
 # 5. prepend a decision-log entry (newest on top, right after the first '---')
 ENTRY=$(printf '## %s — auto cycle (propose mode)\n%s\n\n---\n' "$(date +%F)" "$LOGBODY")
@@ -76,11 +112,10 @@ PYEOF
 git add docs/loop/decisions.md >/dev/null 2>&1
 git commit -q -m "loop: auto cycle decision-log entry ($(date +%F))" >/dev/null 2>&1 && git push -q origin main >/dev/null 2>&1
 
-# 6.5. pending fix → file the bot's «ок»-handler reads (prompt_handlers.loop_fix_approve).
-#      Cleared on a no-fix cycle so a stale «ок» can't apply an outdated line.
-if [ -n "$(printf '%s' "$FIX" | tr -d '[:space:]')" ]; then
-  printf '%s\n' "$FIX" | $SSH "mkdir -p /home/spedymax/tg-bot/data && cat > /home/spedymax/tg-bot/data/loop_pending_fix.txt" 2>>"$RUNLOG" \
-    && echo "[$(ts)] pending fix shipped to server" >> "$RUNLOG"
+# 6.5. proposal queue → the file the bot's «ок»-handler reads (prompt_handlers.loop_fix_approve)
+if [ -n "$MERGED" ]; then
+  printf '%s\n' "$MERGED" | $SSH "mkdir -p /home/spedymax/tg-bot/data && cat > /home/spedymax/tg-bot/data/loop_pending_fix.txt" 2>>"$RUNLOG" \
+    && echo "[$(ts)] proposal queue shipped to server" >> "$RUNLOG"
 else
   $SSH "rm -f /home/spedymax/tg-bot/data/loop_pending_fix.txt" 2>>"$RUNLOG"
 fi

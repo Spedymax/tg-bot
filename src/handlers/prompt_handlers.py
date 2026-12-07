@@ -33,8 +33,38 @@ _ATTACHMENT_MAX = 16 * 1024  # 16 KB
 _PENDING_FIX_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "data", "loop_pending_fix.txt")
 )
-_PENDING_FIX_TTL = 3 * 86400  # an old «ок» must not apply a forgotten fix
-_OK_RE = re.compile(r"^\s*(ок|окей|ok)\s*[.!)]*\s*$", re.IGNORECASE)
+_PENDING_FIX_TTL = 7 * 86400  # an old «ок» must not apply a forgotten fix
+_OK_RE = re.compile(r"^\s*(ок|окей|ok)((?:[\s,]+\d+)*)\s*[.!)]*\s*$", re.IGNORECASE)
+
+
+def parse_fix_queue(text: str) -> list[dict]:
+    """jarvis_loop.sh writes proposals as blocks split by a `---` line, each starting with
+    `# YYYY-MM-DD`. A block is either lines to append or a `REPLACE:` / `WITH:` pair."""
+    items = []
+    for block in re.split(r"^---\s*$", text, flags=re.M):
+        lines = block.strip().splitlines()
+        if not lines:
+            continue
+        day = lines[0][1:].strip() if lines[0].startswith("#") else ""
+        body = "\n".join(lines[1:] if day else lines).strip()
+        if body:
+            items.append({"date": day, "body": body})
+    return items
+
+
+def format_fix_queue(items: list[dict]) -> str:
+    return "\n---\n".join(f"# {i['date']}\n{i['body']}" for i in items) + ("\n" if items else "")
+
+
+def apply_fix(persona: str, body: str) -> tuple[str, str | None]:
+    """(new persona, error). REPLACE needs the exact existing line; anything else is appended."""
+    m = re.match(r"^REPLACE:\s*(.+?)\s*\nWITH:\s*(.*)$", body.strip(), flags=re.S)
+    if not m:
+        return f"{persona.rstrip()}\n{body.strip()}", None
+    old, new = m.group(1).strip(), m.group(2).strip()
+    if persona.count(old) != 1:
+        return persona, "строки для замены нет в текущей персоне (или она не одна)"
+    return persona.replace(old, new), None
 
 
 def _fmt_ts(dt: datetime | None) -> str:
@@ -98,41 +128,59 @@ async def _resolve_user_id(arg: str) -> tuple[int | None, str | None]:
     F.func(lambda m: os.path.exists(_PENDING_FIX_PATH)),
 )
 async def loop_fix_approve(message: Message):
-    """Apply the self-improve loop's pending persona fix on Max's «ок» in a DM."""
+    """Apply the self-improve loop's queued persona fixes on Max's «ок» (all) or «ок 2 3» (those) in a DM."""
     if not await _require_admin(message):
         return
     try:
         stale = time.time() - os.path.getmtime(_PENDING_FIX_PATH) > _PENDING_FIX_TTL
         with open(_PENDING_FIX_PATH, encoding="utf-8") as f:
-            fix = f.read().strip()
+            queue = parse_fix_queue(f.read())
     except OSError as e:
         logger.error(f"loop_fix_approve: cannot read pending fix: {e}")
         await message.reply("Не смог прочитать предложенный фикс — применяй вручную")
         return
-    if stale or not fix:
+    if stale or not queue:
         os.remove(_PENDING_FIX_PATH)
-        await message.reply("Предложение петли устарело или пустое — сброшено, жди следующий цикл")
+        await message.reply("Предложения петли устарели или пустые — сброшено, жди следующий цикл")
+        return
+
+    picked = [int(n) for n in re.findall(r"\d+", _OK_RE.match(message.text).group(2) or "")]
+    wanted = picked or list(range(1, len(queue) + 1))
+    if any(n < 1 or n > len(queue) for n in wanted):
+        await message.reply(f"В очереди {len(queue)} предложений — номера от 1 до {len(queue)}")
         return
 
     ps = get_prompt_service()
-    current = (await ps.get_current_identity()).rstrip()
-    author = message.from_user
-    try:
-        new_id = await ps.set_identity(
-            f"{current}\n{fix}",
-            author_id=author.id if author else 0,
-            author_name="loop",
-            note="loop fix approved via «ок»",
-        )
-    except Exception as e:
-        logger.error(f"loop_fix_approve: DB error: {e}")
-        await message.reply("Ошибка БД, фикс НЕ применён — повтори «ок» позже или применяй вручную")
-        return
-    os.remove(_PENDING_FIX_PATH)
-    await message.reply(
-        f"Применил, identity v{new_id}:\n{fix}\n\n"
-        "(docs/identity-jarvis-v8.md теперь отстаёт от БД — синкани при следующей ручной правке)"
-    )
+    persona = await ps.get_current_identity()
+    applied, failed = [], []
+    for n in wanted:
+        persona, err = apply_fix(persona, queue[n - 1]["body"])
+        (failed if err else applied).append((n, err))
+    if applied:
+        author = message.from_user
+        try:
+            new_id = await ps.set_identity(
+                persona,
+                author_id=author.id if author else 0,
+                author_name="loop",
+                note=f"loop fixes {', '.join(str(n) for n, _ in applied)} approved via «ок»",
+            )
+        except Exception as e:
+            logger.error(f"loop_fix_approve: DB error: {e}")
+            await message.reply("Ошибка БД, фиксы НЕ применены — повтори «ок» позже или применяй вручную")
+            return
+    done = {n for n, _ in applied} | {n for n, _ in failed}
+    rest = [item for i, item in enumerate(queue, 1) if i not in done]
+    if rest:
+        with open(_PENDING_FIX_PATH, "w", encoding="utf-8") as f:
+            f.write(format_fix_queue(rest))
+    else:
+        os.remove(_PENDING_FIX_PATH)
+    lines = [f"Применил {', '.join(f'№{n}' for n, _ in applied)} → identity v{new_id}" if applied else "Ничего не применил"]
+    lines += [f"№{n} пропущен: {err}" for n, err in failed]
+    if rest:
+        lines.append(f"В очереди осталось {len(rest)}")
+    await message.reply("\n".join(lines))
 
 
 @prompt_router.message(Command("prompt"))
