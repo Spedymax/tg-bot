@@ -234,6 +234,9 @@ REACT_REPLY_HINT = (
     "и больше ничего. Просьба, вопрос, наезд, повод для шутки — отвечай текстом как обычно.)"
 )
 _REACT_OPTION: contextvars.ContextVar[bool] = contextvars.ContextVar("jarvis_react_option", default=False)
+_MEDIA_ATTRS = ("photo", "animation", "sticker", "voice", "audio", "video_note", "video")
+MEDIA_DESCRIBE_TIMEOUT = 40  # s; the Gemini client otherwise retries a 503 for up to 10 min
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 _REACT_MARKER = re.compile(r"^\s*\[\s*реакция\s*:\s*([^\]\s]+)\s*\]\s*$", re.I)
 
 # Memory v2: off | shadow (extract + retrieve + log, prompt untouched) | inject
@@ -599,6 +602,10 @@ class MoltbotHandlers:
     async def _store_user_message(self, message, text_override: str | None = None):
         """Store a user message in the messages table. `text_override` stores a
         transcript/description for media messages that have no text of their own."""
+        if text_override is None and any(getattr(message, a, None) for a in _MEDIA_ATTRS):
+            # Describing media is a Gemini call; the reply must not wait for it
+            asyncio.ensure_future(self._store_media_message(message))
+            return
         self._touch_reasoning_activity()
         try:
             text = text_override or message.text
@@ -613,6 +620,19 @@ class MoltbotHandlers:
                 )
         except Exception as e:
             logger.warning(f"MoltBot: failed to store user message: {e}")
+
+    async def _store_media_message(self, message) -> None:
+        """Store a photo/GIF/sticker/voice/video as «[Картинка: описание] подпись», so later turns
+        and replies to Jarvis's answer about it still know what was in it."""
+        try:
+            desc = await asyncio.wait_for(self._get_media().fragment(message), MEDIA_DESCRIBE_TIMEOUT)
+        except asyncio.TimeoutError:
+            logger.warning("MoltBot: media description timed out")
+            desc = None
+        if not desc:
+            desc = "[Видео]" if getattr(message, "video", None) else "[Медиа: содержание неизвестно]"
+        caption = message.caption or ""
+        await self._store_user_message(message, text_override=f"{desc} {caption}".strip())
 
     async def _store_bot_reply(self, text: str, chat_id: int,
                                msg_id: int | None = None, reply_to: int | None = None):
@@ -876,6 +896,7 @@ class MoltbotHandlers:
                 self._openrouter_post,
                 {
                     "model": Settings.OPENROUTER_MODEL,
+                    "models": Settings.OPENROUTER_MODELS,
                     "messages": messages,
                     "max_tokens": 500,
                     "temperature": 0.8,
@@ -1576,6 +1597,24 @@ class MoltbotHandlers:
             await self._store_feedback(event.chat.id, event.message_id, trace_id, user_id,
                                        "reaction", emoji, llm_trace.reaction_polarity(emoji))
         logger.info(f"MoltBot: feedback {added} on msg {event.message_id} (trace {trace_id})")
+        await self._record_human_reaction(event, "".join(added))
+
+    async def _record_human_reaction(self, event, emojis: str) -> None:
+        """Reactions on Jarvis's messages go into the chat log (user_id 0, like his own reactions,
+        so analytics and summaries skip them): the persona and the daily loop see what landed."""
+        try:
+            who = self._resolve_sender_name(event.user) if event.user else "Кто-то"
+            rows = await self.db.execute_query(
+                "SELECT message_text FROM messages WHERE chat_id = %s AND message_id = %s LIMIT 1",
+                (event.chat.id, event.message_id))
+            quoted = (rows[0][0] if rows else "")[:80]
+            await self.db.execute_query(
+                "INSERT INTO messages (chat_id, user_id, message_text, timestamp, name, reply_to_message_id) "
+                "VALUES (%s, 0, %s, CURRENT_TIMESTAMP, %s, %s)",
+                (event.chat.id, f"{who} поставил реакцию {emojis} на сообщение Джарвиса: «{quoted}»",
+                 "Реакция на Джарвиса", event.message_id))
+        except Exception as e:
+            logger.warning(f"MoltBot: failed to record human reaction: {e}")
 
     async def _record_text_feedback(self, message) -> None:
         text = message.text or ""
@@ -1680,6 +1719,7 @@ class MoltbotHandlers:
     def _clean_persona_reply(text: str) -> str:
         text = re.sub(r'<think>.*?(?:</think>|$)', '', text, flags=re.DOTALL).strip()
         text = re.sub(r'\*[^*]{2,80}\*', '', text)
+        text = text.replace('**', '')  # stray bold marker, e.g. DeepSeek opening a reply with "**"
         text = re.sub(r'\n\s*\n\s*\n', '\n\n', text).strip()
         return text
 
@@ -1800,6 +1840,7 @@ class MoltbotHandlers:
                 self._openrouter_post,
                 {
                     "model": Settings.OPENROUTER_MODEL,
+                    "models": Settings.OPENROUTER_MODELS,
                     "messages": messages,
                     "max_tokens": 3000,
                     "temperature": 0.8,
@@ -1808,6 +1849,22 @@ class MoltbotHandlers:
                 },
                 timeout=120,
             ))
+            if _CJK.search(text) and Settings.OPENROUTER_FALLBACK_MODELS:
+                # Qwen now and then slips a Chinese character into a Russian reply; the fallback doesn't
+                fallback = Settings.OPENROUTER_FALLBACK_MODELS[0]
+                logger.info(f"MoltBot: CJK in reply, regenerating on {fallback}")
+                text = await self._traced_attempt("openrouter", fallback, lambda: self._complete_with_tools(
+                    self._openrouter_post,
+                    {
+                        "model": fallback,
+                        "messages": messages,
+                        "max_tokens": 3000,
+                        "temperature": 0.8,
+                        "reasoning": {"effort": effort},
+                        **self._provider_ids(chat_id),
+                    },
+                    timeout=120,
+                ))
             openrouter_breaker.record_success()
             return self._clean_persona_reply(text)
         except Exception as e:
@@ -3400,7 +3457,7 @@ class MoltbotHandlers:
             replied_msg_id = message.reply_to_message.message_id
             photo_file_id = self._photo_context.get(replied_msg_id)
             if photo_file_id and not message.photo:
-                user_text = f"[Продолжение разговора о картинке — контекст в истории чата]\n{user_text}"
+                user_text = f"[Продолжение разговора о картинке — её описание в ветке ответов выше]\n{user_text}"
 
             reply_ctx = await self._build_reply_context(message)
             if reply_ctx:
@@ -3463,6 +3520,7 @@ class MoltbotHandlers:
             and any(e.type == 'mention' for e in m.caption_entities)
         )))
         async def handle_photo_mention(message: Message):
+            await self._store_user_message(message)
             if not await self._is_bot_mentioned_in_caption(message):
                 return
             sender_name = self._resolve_sender_name(message.from_user)
@@ -3524,6 +3582,7 @@ class MoltbotHandlers:
             and any(e.type == 'mention' for e in m.caption_entities)
         )))
         async def handle_animation_mention(message: Message):
+            await self._store_user_message(message)
             if not await self._is_bot_mentioned_in_caption(message):
                 return
             sender_name = self._resolve_sender_name(message.from_user)
@@ -3578,3 +3637,12 @@ class MoltbotHandlers:
             except Exception as e:
                 logger.error(f"MoltBot API error (animation): {e}")
                 await message.reply("Не могу связаться с AI. Попробуй позже.")
+
+        @router.message(StateFilter(None), F.func(lambda m: (
+            m.chat.type in ('group', 'supergroup')
+            and m.from_user is not None
+            and not m.from_user.is_bot
+            and any(getattr(m, a, None) for a in _MEDIA_ATTRS)
+        )))
+        async def handle_group_media(message: Message):
+            await self._store_user_message(message)

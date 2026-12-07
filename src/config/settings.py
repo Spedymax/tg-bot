@@ -86,7 +86,12 @@ class Settings:
     # OpenRouter (primary persona-chat model — Grok, less prone to deflecting on
     # edgy topics than Qwen/Together; Together.ai above is the fallback on failure)
     OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY')
-    OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'x-ai/grok-4.7')
+    # 2026-12-07 bake-off: Qwen4-Max beat Grok; DeepSeek V4 Pro is the fallback
+    OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'qwen/qwen4-max')
+    OPENROUTER_FALLBACK_MODELS = [m.strip() for m in os.getenv(
+        'OPENROUTER_FALLBACK_MODELS', 'deepseek/deepseek-v4-pro-0813').split(',') if m.strip()]
+    # OpenRouter moves to the next model when one errors, is rate-limited or refuses
+    OPENROUTER_MODELS = [OPENROUTER_MODEL, *OPENROUTER_FALLBACK_MODELS]
 
     # Brave Search API
     BRAVE_API_KEY = os.getenv('BRAVE_API_KEY')
