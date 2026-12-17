@@ -1,12 +1,15 @@
 """Small, reversible signals about Jarvis's interactions. No chat text or extra LLM calls."""
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+import asyncio
 import logging
 import os
 import re
 
 from config.settings import Settings
+from services import jarvis_humor
+from services.ai_budget import enabled
 from services.social_decision import SocialDecisionService
 
 log = logging.getLogger(__name__)
@@ -101,6 +104,7 @@ class State:
     moments: frozenset[int]
     count: int
     reason_target: int | None = None
+    humor: str = ""
 
     def hint(self, text):
         if self.tone == "пауза" or STOP.search(text):
@@ -108,6 +112,8 @@ class State:
         if SocialDecisionService.quiet(text):
             return ""
         parts = []
+        if self.humor and not self.tone.startswith("сдержаннее") and not self.mood.startswith("тихое"):
+            parts.append(self.humor.rstrip("."))
         if self.mood != "ровное":
             parts.append("Настроение — " + self.mood)
         if self.tone != "обычно" and not self.mood.startswith("тихое"):
@@ -211,7 +217,14 @@ class PersonalityService:
         if await sql("SELECT 1 FROM jarvis_social_prefs WHERE chat_id=%s AND user_id=%s AND disabled",
                      (chat, user)):
             return None
-        return derive(await sql(RECENT, (chat,)), user, datetime.now(timezone.utc))
+        state = derive(await sql(RECENT, (chat,)), user, datetime.now(timezone.utc))
+        if enabled("HUMOR") and mode() == "inject" and state.tone != "пауза":
+            try:
+                result = await asyncio.wait_for(jarvis_humor.read(sql, chat), 0.15)
+                state = replace(state, humor=result.hint())
+            except Exception:
+                log.warning("Humor feedback unavailable", exc_info=True)
+        return state
 
     async def preference(self, chat, user, action):
         if action not in ("on", "off", "reset"):

@@ -15,7 +15,11 @@ SSH="ssh -i $HOME/.ssh/mac-max -o ConnectTimeout=30 -o BatchMode=yes spedymax@ss
 LOG="$REPO/docs/loop/decisions.md"
 RUNLOG="$REPO/.omc/loop-run.log"
 cd "$REPO" || exit 1
-mkdir -p "$REPO/.omc"
+umask 077
+mkdir -p "$REPO/.omc" || exit 1
+# Read the last tracked decision once, then keep analysis local to this Mac.
+HISTORY="$REPO/.omc/loop-decisions.log"
+if [ -s "$HISTORY" ]; then LOG="$HISTORY"; fi
 ts() { date "+%F %T"; }
 echo "[$(ts)] loop start" >> "$RUNLOG"
 
@@ -50,6 +54,12 @@ REPORT=$(printf '%s\n\n=== CURRENT PERSONA (live, from the DB) ===\n%s\n\n=== QU
   "$(cat "$REPO/docs/loop/analysis-prompt.md")" "$PERSONA" "${QUEUE:-none}" "$PREV" "$CUTOFF" "$DATA" \
   | "$CLAUDE" -p --model sonnet 2>>"$RUNLOG")
 if [ -z "$REPORT" ]; then echo "[$(ts)] empty report, abort" >> "$RUNLOG"; exit 1; fi
+
+# Only a well-formed proposal can reach the manual approval queue.
+if ! printf '%s\n' "$REPORT" | "$PY" "$REPO/scripts/validate_jarvis_report.py"; then
+  echo "[$(ts)] invalid report, keeping existing queue" >> "$RUNLOG"
+  exit 1
+fi
 
 # 4. split LOG / DIGEST / FIX sections
 LOGBODY=$(printf '%s' "$REPORT" | awk '/^=== LOG ===/{f=1;next} /^=== DIGEST ===/{f=0} f')
@@ -93,24 +103,15 @@ fi
 
 # 5. prepend a decision-log entry (newest on top, right after the first '---')
 ENTRY=$(printf '## %s — auto cycle (propose mode)\n%s\n\n---\n' "$(date +%F)" "$LOGBODY")
-ENTRY="$ENTRY" "$PY" - "$LOG" <<'PYEOF'
-import os, sys
-path = sys.argv[1]
-entry = os.environ["ENTRY"]
-t = open(path, encoding="utf-8").read()
-marker = "\n---\n"
-i = t.find(marker)
-if i == -1:
-    t = t.rstrip() + "\n\n---\n\n" + entry + "\n"
-else:
-    j = i + len(marker)
-    t = t[:j] + "\n" + entry + "\n" + t[j:]
-open(path, "w", encoding="utf-8").write(t)
+ENTRY="$ENTRY" "$PY" - "$HISTORY" <<'PYEOF' || exit 1
+import os, sys, tempfile
+from pathlib import Path
+path = Path(sys.argv[1])
+previous = path.read_text(encoding="utf-8") if path.exists() else ""
+with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as out:
+    out.write(os.environ["ENTRY"] + "\n\n" + previous)
+os.replace(out.name, path)
 PYEOF
-
-# 6. commit the log entry
-git add docs/loop/decisions.md >/dev/null 2>&1
-git commit -q -m "loop: auto cycle decision-log entry ($(date +%F))" >/dev/null 2>&1 && git push -q origin main >/dev/null 2>&1
 
 # 6.5. proposal queue → the file the bot's «ок»-handler reads (prompt_handlers.loop_fix_approve)
 if [ -n "$MERGED" ]; then

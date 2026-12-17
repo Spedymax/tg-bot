@@ -25,6 +25,7 @@ class TriviaHandlers:
         self.trivia_service = TriviaService(Settings.GEMINI_API_KEY, db_manager)
         self.pet_service = PetService()
 
+        self.director = None
         self.quiz_scheduler = None  # Set later via set_quiz_scheduler()
         self.question_messages = {}
         self.original_questions = {}
@@ -152,6 +153,8 @@ class TriviaHandlers:
     async def send_trivia_question(self, chat_id):
         """Send a trivia question to the chat"""
         try:
+            if self.director and not await self.director.allow(chat_id, reserve=False):
+                return await self.bot.send_message(chat_id, "Давай после текущей игры.")
             # Send "thinking" message
             thinking_msg = await self.bot.send_message(chat_id, "🤔 Генерирую вопрос...")
 
@@ -189,6 +192,8 @@ class TriviaHandlers:
             answer_options = [correct_answer] + wrong_answers[:3]
             random.shuffle(answer_options)
 
+            if self.director and not await self.director.allow(chat_id):
+                return await self.bot.send_message(chat_id, "Давай после текущей игры.")
             # Send question with inline keyboard
             await self.send_question_with_options(chat_id, question_text, answer_options)
 

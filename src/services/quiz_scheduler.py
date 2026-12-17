@@ -18,6 +18,7 @@ class QuizScheduler:
     """Сервис для автоматической отправки квизов по расписанию."""
 
     def __init__(self, bot: Bot, db_manager, trivia_service: TriviaService):
+        self.director = None
         self.bot = bot
         self.db_manager = db_manager
         self.trivia_service = trivia_service
@@ -68,16 +69,19 @@ class QuizScheduler:
     def stop_scheduler(self):
         self.stop()
 
+    def next_posts(self):
+        return (job.next_run_time for job in self._scheduler.get_jobs())
+
     async def _send_scheduled_quiz(self):
         """Async scheduled job: send quiz to the main chat."""
         try:
             current_time = datetime.now(timezone.utc).strftime('%H:%M')
             logger.info(f"Sending scheduled quiz at {current_time}")
-            await self.send_quiz_to_chat(self.target_chat_id)
+            await self.send_quiz_to_chat(self.target_chat_id, scheduled=True)
         except Exception as e:
             logger.error(f"Error in _send_scheduled_quiz: {e}")
 
-    async def send_quiz_to_chat(self, chat_id: int):
+    async def send_quiz_to_chat(self, chat_id: int, *, scheduled=False):
         """Отправка квиза: сначала из пула, иначе через AI."""
         try:
             question_id = None
@@ -102,6 +106,14 @@ class QuizScheduler:
                     logger.error("Pool still empty after batch refill, aborting quiz")
                     return
 
+            # Reserve at send time, since filling the pool can take a while.
+            if self.director and not await self.director.allow(chat_id, scheduled=scheduled):
+                if not scheduled:
+                    return False
+                await asyncio.sleep(65)
+                if not await self.director.allow(chat_id, scheduled=True):
+                    logger.info("Skipping quiz while another game is active")
+                    return False
             # Send quiz
             sent = await self._send_quiz_message(chat_id, question_data)
             if sent is None:

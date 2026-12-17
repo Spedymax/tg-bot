@@ -5,6 +5,8 @@ import os
 import random
 
 from aiogram import Router
+from aiogram.exceptions import TelegramBadRequest
+from services import quote_games, jarvis_humor, jarvis_personality
 from aiogram.filters import Command, StateFilter
 from aiogram.methods import SendPoll
 from aiogram.types import ReplyParameters
@@ -16,7 +18,7 @@ from services.social_decision import SocialDecisionService as Social
 from services.jarvis_personality import mode as personality_mode
 
 log = logging.getLogger(__name__)
-FLAGS = ("WHO", "FLASHBACKS", "SOCIAL_GATE", "BUDGET_GUARD", "KEY_GUARD", "ALLOW_GEMINI_MEDIA")
+FLAGS = ("CALLBACKS", "DIRECTOR", "HUMOR", "LORE", "WHO", "FLASHBACKS", "SOCIAL_GATE", "BUDGET_GUARD", "KEY_GUARD", "ALLOW_GEMINI_MEDIA")
 
 # Store references, never a second copy of the message. An edited DB row loses consent.
 SCHEMA = """CREATE TABLE IF NOT EXISTS jarvis_quotes (
@@ -35,13 +37,15 @@ ADD = """INSERT INTO jarvis_quotes (chat_id,message_id,user_id,fingerprint) SELE
     FROM messages WHERE chat_id=%s AND message_id=%s AND user_id=%s AND message_text=%s
     ON CONFLICT(chat_id,message_id) DO UPDATE SET fingerprint=excluded.fingerprint
     WHERE jarvis_quotes.user_id=excluded.user_id RETURNING message_id"""
-POOL = """SELECT m.message_id,m.user_id,m.name,m.message_text,q.last_quiz
+POOL_QUERY = """SELECT m.message_id,m.user_id,m.name,m.message_text,q.last_quiz{extra}
     FROM jarvis_quotes q JOIN messages m USING(chat_id,message_id,user_id)
     WHERE q.chat_id=%s AND md5(m.message_text)=q.fingerprint
     AND m.timestamp <= now() - %s * interval '1 day'
     AND (q.last_flash IS NULL
          OR q.last_flash < now() - interval '30 days' OR %s = 0)
     ORDER BY q.last_quiz ASC NULLS FIRST, m.timestamp DESC LIMIT 300"""
+POOL = POOL_QUERY.format(extra="")
+LEGENDS = POOL_QUERY.format(extra=",q.legend")
 
 
 def emoji_only(chat_id):
@@ -96,12 +100,16 @@ def quiz(rows):
 class JarvisSprint:
     def __init__(self, db):
         self.sql = db.execute_query_strict
+        self.director = None
         self.budget = AIBudgetService(db)
         self.router = Router()
-        self.router.message.register(self.admin, Command("budget", "features", "jarvis_debug"))
+        self.router.message.register(self.admin, Command("humor", "budget", "features", "jarvis_debug"))
         self.router.message.register(self.quote, Command("quote", "unquote"))
+        if enabled("LORE"):
+            self.router.message.register(self.archive, StateFilter(None),
+                                         Command("finish", "legend", "lore", "origin", "define", "dict", "iceberg"))
         self.router.message.register(self.who, StateFilter(None), Command("who"))
-        if enabled("WHO") or enabled("FLASHBACKS"):
+        if enabled("WHO") or enabled("FLASHBACKS") or enabled("LORE"):
             self.router.edited_message.register(self.revoke_edit)
 
     async def revoke_edit(self, m):
@@ -112,16 +120,28 @@ class JarvisSprint:
             (m.chat.id, m.message_id, m.from_user.id))
 
     async def setup(self):
-        if enabled("WHO") or enabled("FLASHBACKS"):
+        if enabled("DIRECTOR"):
+            await self.sql(COOLDOWNS)
+        if enabled("WHO") or enabled("FLASHBACKS") or enabled("LORE"):
             await self.sql(SCHEMA)
             await self.sql(ROTATION)
-            await self.sql(COOLDOWNS)
+            if not enabled("DIRECTOR"):
+                await self.sql(COOLDOWNS)
+            if enabled("LORE"):
+                await self.sql(quote_games.TITLE)
+                await self.sql(quote_games.DEFINITION)
 
     async def admin(self, m):
         if m.chat.type != "private" or not m.from_user or m.from_user.id not in Settings.ADMIN_IDS:
             return
         flags = "\n".join(f"{key} — {'вкл' if enabled(key) else 'выкл'}" for key in FLAGS)
         flags += f"\nPERSONALITY — {personality_mode()}"
+        if m.text.startswith("/humor"):
+            chat = jarvis_personality.group()
+            if not enabled("HUMOR") or not jarvis_personality.active(chat):
+                return await m.answer("Анализ юмора выключен.")
+            result = await jarvis_humor.read(self.sql, chat)
+            return await m.answer(result.report())
         if m.text.startswith("/jarvis_debug"):
             rows = await self.sql(
                 """SELECT final_model, COUNT(*), ROUND(SUM(cost_usd)::numeric, 4)
@@ -156,7 +176,7 @@ class JarvisSprint:
         src = m.reply_to_message
         if m.text.startswith("/unquote"):
             # Allow the original author to withdraw even after a pilot ends.
-            if m.chat.id != quote_chat() or not (enabled("WHO") or enabled("FLASHBACKS")):
+            if m.chat.id != quote_chat() or not (enabled("WHO") or enabled("FLASHBACKS") or enabled("LORE")):
                 tables = await self.sql("SELECT to_regclass('jarvis_quotes')")
                 if not tables or not tables[0][0]:
                     return
@@ -168,7 +188,7 @@ class JarvisSprint:
                 (m.chat.id, m.from_user.id, src.message_id if src else None,
                  src.message_id if src else None))
             return await m.answer(f"Убрано из будущих игр и флешбэков: {len(removed)}.")
-        if not eligible(m) or not (enabled("WHO") or enabled("FLASHBACKS")):
+        if not eligible(m) or not (enabled("WHO") or enabled("FLASHBACKS") or enabled("LORE")):
             return
         if (not src or not src.from_user or src.from_user.id != m.from_user.id
                 or src.chat.id != m.chat.id or src.forward_origin or src.sender_chat
@@ -187,17 +207,78 @@ class JarvisSprint:
         game = quiz(await self.sql(POOL, (m.chat.id, 0, 0)))
         if not game:
             return await m.answer("Нужны разные фразы двух авторов с разными именами. Каждый может ответить /quote на свою фразу для игр и флешбэков.")
-        if not await self.sql(CLAIM, (m.chat.id, "who", 60)):
-            return
         target, options, index = game
-        claimed = await self.sql(
-            "UPDATE jarvis_quotes SET last_quiz=now() WHERE chat_id=%s AND message_id=%s "
-            "AND fingerprint=md5(%s) RETURNING message_id", (m.chat.id, target[0], target[3]))
-        if not claimed:
+        await self.poll(m, f"Кто это написал? «{target[3]}»", options, index, [target])
+
+    async def archive(self, m):
+        if not enabled("LORE") or not eligible(m):
+            return
+        if emoji_only(m.chat.id):
+            return await m.answer("🤐⏳")
+        parts = m.text.split(maxsplit=1)
+        cmd = parts[0].split("@")[0]
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        chat = m.chat.id
+        if cmd == "/finish":
+            game = quote_games.continuation(await self.sql(POOL, (chat, 0, 0)))
+            if not game:
+                return await m.answer("Нужны две разные фразы от 5 слов с разными концовками. "
+                                      "Ответь /quote на каждую свою фразу, можно играть одному.")
+            start, options, index, rows = game
+            return await self.poll(m, f"Чем закончилось? «{start} …»", options, index, rows)
+        if cmd in ("/iceberg", "/dict"):
+            if cmd == "/iceberg":
+                text = quote_games.iceberg(await self.sql(quote_games.ICEBERG, (chat,)))
+            else:
+                text = quote_games.dictionary(await self.sql(quote_games.DICTIONARY, (chat, arg)))
+            return await m.answer(text, parse_mode=None, protect_content=True)
+        if cmd in ("/legend", "/define"):
+            defining = cmd == "/define"
+            src = m.reply_to_message
+            if (not src or src.chat.id != chat or not src.from_user or src.from_user.id != m.from_user.id
+                    or src.sender_chat or src.forward_origin or src.has_protected_content or not src.text
+                    or not 2 <= len(arg) <= (125 if defining else 48) or not arg.isprintable() or Social.quiet(arg)):
+                if defining:
+                    return await m.answer("Ответь /define Значение на оригинал своей легенды из /lore (2–125 знаков).")
+                return await m.answer("Ответь /legend Название на свою фразу из /quote. "
+                                      "Название попадёт в /lore, /origin покажет оригинал.")
+            params = (arg, chat, src.message_id, m.from_user.id, src.text)
+            if defining:
+                saved = await self.sql(quote_games.DEFINE, params)
+                return await m.answer("Значение в /dict. Убрать вместе с цитатой — /unquote ответом на оригинал."
+                                      if saved else "Сначала добавь свою фразу через /quote и /legend Название.")
+            saved = await self.sql(quote_games.NAME, params)
+            return await m.answer("Легенда в /lore! Добавить в /dict — /define Значение. Убрать вместе с цитатой — /unquote ответом на оригинал."
+                                  if saved else "Сначала ответь /quote на свою фразу.")
+        if cmd == "/origin" and not (arg.isascii() and arg.isdigit() and len(arg) <= 10):
+            return await m.answer("Укажи номер из /lore, например /origin 42.")
+        mid = int(arg) if cmd == "/origin" else None
+        rows = await self.sql(quote_games.INDEX, (chat, mid, mid))
+        if mid is None:
+            titles = "\n".join(f"{key} · {html.escape(title)}" for key, title in rows)
+            return await m.answer("📜 Легенды чата\n" + (titles or "Пока пусто.") +
+                                  "\n/origin номер — оригинал. Добавить — /quote, затем /legend Название "
+                                  "ответом на ту же свою фразу. /iceberg — по возрасту, /dict — словарь.", parse_mode="HTML", protect_content=True)
+        if rows:
+            try:
+                return await m.answer("Вот тот самый момент 👆", reply_parameters=ReplyParameters(
+                    message_id=mid, allow_sending_without_reply=False))
+            except TelegramBadRequest as exc:
+                if "reply" not in str(exc).lower():
+                    raise
+        await m.answer("Оригинал недоступен.")
+
+    async def poll(self, m, question, options, index, rows):
+        if self.director:
+            if not await self.director.allow(m.chat.id):
+                return await m.answer("Сейчас очередь другой игры. Попробуй чуть позже.")
+        elif not await self.sql(CLAIM, (m.chat.id, "who", 60)):
+            return
+        if not await quote_games.validate(self.sql, m.chat.id, rows, index if len(rows) > 1 else 0):
             return
         correct = ({"correct_option_ids": [index]} if "correct_option_ids" in SendPoll.model_fields
                    else {"correct_option_id": index})
-        await m.answer_poll(question=f"Кто это написал? «{target[3]}»", options=options,
+        await m.answer_poll(question=question, options=options,
                             type="quiz", is_anonymous=True, open_period=45,
                             protect_content=True, **correct)
 
@@ -211,15 +292,27 @@ class JarvisSprint:
             (m.chat.id,))
         if any(Social.quiet(row[0]) for row in recent):
             return False
-        target = Social.match(m.text, await self.sql(POOL, (m.chat.id, 7, 7)))
-        if not target or not await self.sql(CLAIM, (m.chat.id, "flash", 86400)):
+        callbacks = enabled("LORE") and enabled("CALLBACKS")
+        rows = await self.sql(LEGENDS if callbacks else POOL, (m.chat.id, 7, 7))
+        legend = quote_games.callback(m.text, rows) if callbacks else None
+        target = legend or Social.match(m.text, rows)
+        if not target or Social.quiet(target[3]):
+            return False
+        if self.director and not await self.director.allow(m.chat.id, reserve=False):
+            return False
+        if not await self.sql(CLAIM, (m.chat.id, "flash", 86400)):
             return False
         claimed = await self.sql(
             "UPDATE jarvis_quotes SET last_flash=now() WHERE chat_id=%s AND message_id=%s "
             "AND fingerprint=md5(%s) RETURNING message_id", (m.chat.id, target[0], target[3]))
         if not claimed:
             return False
-        await m.answer("Кажется, я уже видел эту серию 👀",
+        line = random.choice((
+            "Продлеваем на второй сезон? 🍿",
+            "А ведь пилотная серия была документальной.",
+            "Я надеялся, что авторы закрыли эту сюжетную линию. Зря.",
+        )) if legend else "Кажется, я уже видел эту серию 👀"
+        await m.answer(line,
                        reply_parameters=ReplyParameters(message_id=target[0],
                                                         allow_sending_without_reply=False))
         return True

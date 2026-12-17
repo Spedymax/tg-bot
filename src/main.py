@@ -128,6 +128,19 @@ async def _main():
 
     # ── Cross-handler wiring ──────────────────────────────────────────────────
     quiz_scheduler = QuizScheduler(bot, db_manager, trivia_h.trivia_service)
+    from handlers.jarvis_sprint import CLAIM, quote_chat
+    from services.ai_budget import enabled
+    from services.entertainment_director import EntertainmentDirector
+    if enabled("DIRECTOR") and quote_chat():
+        def next_posts():
+            if quote_chat() == quiz_scheduler.target_chat_id:
+                yield from quiz_scheduler.next_posts()
+                if wordle_h._scheduler:
+                    yield from (job.next_run_time for job in wordle_h._scheduler.get_jobs())
+
+        director = EntertainmentDirector(quote_chat(), db_manager.execute_query_strict, CLAIM,
+                                         next_posts, court_h.court_service, boss_h.svc)
+        moltbot_h.sprint.director = quiz_scheduler.director = trivia_h.director = director
     admin_h.set_quiz_scheduler(quiz_scheduler)
     trivia_h.set_quiz_scheduler(quiz_scheduler)
 

@@ -26,7 +26,7 @@ def incoming(mid, uid, text, chat=PILOT, reply=None):
 
 @pytest.fixture
 def dispatch(monkeypatch):
-    for name in ("WHO", "FLASHBACKS"):
+    for name in ("WHO", "FLASHBACKS", "LORE"):
         monkeypatch.setenv(f"JARVIS_{name}", "1")
     monkeypatch.setenv("JARVIS_QUOTE_CHAT_ID", str(PILOT))
     db = AsyncMock()
@@ -92,3 +92,73 @@ async def test_invalid_pilot_disables_game(dispatch, monkeypatch):
     for chat in (PILOT, Settings.CHAT_IDS["main"]):
         assert not await feed(incoming(101, 1, "/who", chat))
     sql.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_finish_dispatch(dispatch):
+    feed, sql, _ = dispatch
+    rows = [(11, 1, "Лена", "Я случайно купила целый завод", None),
+            (12, 1, "Лена", "Мы завтра откроем свой ларёк", None)]
+    sql.side_effect = [[], rows, [(PILOT,)], [], rows, [(PILOT,)], [(11,)]]
+    assert "/quote" in (await feed(incoming(1, 1, "/finish")))[0].text
+    assert len(await feed(incoming(2, 1, "/finish"))) == 1
+    poll = (await feed(incoming(3, 1, "/finish")))[-1]
+    assert isinstance(poll, SendPoll) and poll.protect_content and poll.open_period == 45
+    assert sql.await_args_list[-2].args == (CLAIM, (PILOT, "who", 60))
+    assert all(r[3] in sql.await_args.args[1] for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_legend_dispatch(dispatch):
+    feed, sql, _ = dispatch
+    src = incoming(11, 1, "Мы завтра откроем свой ларёк")
+    await feed(incoming(2, 2, "/legend Ларёк", reply=src))
+    await feed(incoming(3, 1, "/origin -11"))
+    await feed(incoming(4, 1, "/lore", chat=-123))
+    sql.assert_not_awaited()
+    sql.side_effect = [[(11,)], [(11, "<Ларёк>")], [(11, "Ларёк")], []]
+    await feed(incoming(5, 1, "/legend Ларёк", reply=src))
+    assert sql.await_args.args[1] == ("Ларёк", PILOT, 11, 1, src["text"])
+    listing = (await feed(incoming(6, 1, "/lore")))[-1]
+    assert "&lt;Ларёк&gt;" in listing.text and listing.protect_content
+    origin = (await feed(incoming(7, 1, "/origin 11")))[-1]
+    assert origin.reply_parameters.message_id == 11
+    assert origin.reply_parameters.allow_sending_without_reply is False
+    assert "недоступен" in (await feed(incoming(8, 1, "/origin 11")))[-1].text
+
+
+@pytest.mark.asyncio
+async def test_dictionary_and_iceberg(dispatch):
+    feed, sql, _ = dispatch
+    src = incoming(11, 1, "Мы завтра откроем свой ларёк")
+    await feed(incoming(2, 2, "/define бизнес", reply=src))
+    sql.assert_not_awaited()
+    sql.side_effect = [[(11,)], [(11, "Ларёк", "<бизнес>")],
+                       [(11, "Ларёк", 0), (9, "Маяк", 1), (6, "Чайник", 2)], []]
+    await feed(incoming(3, 1, "/define бизнес", reply=src))
+    assert sql.await_args.args[1] == ("бизнес", PILOT, 11, 1, src["text"])
+    listing = (await feed(incoming(4, 1, "/dict Лар")))[-1]
+    assert sql.await_args.args[1] == (PILOT, "Лар")
+    assert listing.parse_mode is None and listing.protect_content and "<бизнес>" in listing.text
+    result = (await feed(incoming(5, 1, "/iceberg")))[-1]
+    assert result.text.index("Ларёк") < result.text.index("Маяк") < result.text.index("Чайник")
+    assert "90 дней" in result.text and result.protect_content
+    assert "/define" in (await feed(incoming(6, 1, "/dict")))[-1].text
+
+
+@pytest.mark.asyncio
+async def test_callback_by_title(dispatch, monkeypatch):
+    from services.quote_games import callback
+    monkeypatch.setenv("JARVIS_CALLBACKS", "1")
+    feed, sql, h = dispatch
+    row = (11, 1, "Лена", "Я случайно купила целый завод", None, "Великая приватизация")
+    line = "Ну что, ВЕЛИКАЯ приватизация опять началась?"
+    assert callback(line, [row, row]) is None
+    assert callback("великая приватизациями", [row]) is None
+    sql.side_effect = [[(line,)], [row], [(PILOT,)], [(11,)]]
+    result = (await feed(incoming(33, 2, line)))[0]
+    assert result.reply_parameters.message_id == 11
+    assert not result.reply_parameters.allow_sending_without_reply
+    assert row[3] not in result.text
+    assert sql.await_args_list[-2].args == (CLAIM, (PILOT, "flash", 86400))
+    h._maybe_react.assert_not_called()

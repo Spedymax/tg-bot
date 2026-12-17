@@ -109,8 +109,15 @@ class OutgoingMessageLogger(BaseRequestMiddleware):
         if chat is None or message_id is None or chat.type not in ("group", "supergroup"):
             return
         # No duplicate of a consented quote or its answer options in AI history.
-        text = ("[Опрос] Кто это написал?" if author == "Архив чата" and isinstance(method, SendPoll)
-                else _text_of(method))
+        text = _text_of(method)
+        if author == "Архив чата":
+            if isinstance(method, SendPoll):
+                text = ("[Опрос] Угадай продолжение" if method.question.startswith("Чем закончилось?")
+                        else "[Опрос] Кто это написал?")
+            elif text.startswith(("🧊 Айсберг чата", "📖 Словарь чата")):
+                text = "[Архив] " + text.split("\n", 1)[0][2:]
+            elif text.startswith("📜 Легенды чата"):
+                text = "[Архив] Легенды чата"
         if not text:
             return
         edit = isinstance(method, _EDIT)

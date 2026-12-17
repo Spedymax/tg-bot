@@ -121,3 +121,17 @@ async def test_quote_game_does_not_duplicate_text_in_ai_history():
     await _drain()
     params = db.execute_query.call_args.args[1]
     assert params[1:3] == ("[Опрос] Кто это написал?", "Архив чата")
+
+
+@pytest.mark.asyncio
+async def test_archive_hides_titles_and_endings():
+    from aiogram.methods import SendMessage, SendPoll
+    db = AsyncMock()
+    for method, expected in [
+        (SendPoll(chat_id=1, question="Чем закончилось? «Я случайно …»",
+                  options=["купил завод", "потерял ключ"]), "[Опрос] Угадай продолжение"),
+        (SendMessage(chat_id=1, text="📜 Легенды чата\n11 · Завод"), "[Архив] Легенды чата"),
+    ]:
+        await _module("handlers.jarvis_sprint")(OutgoingMessageLogger(db), method, _resp())
+        await _drain()
+        assert db.execute_query.call_args.args[1][1] == expected
