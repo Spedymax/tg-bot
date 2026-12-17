@@ -902,7 +902,7 @@ class AdminHandlers:
 
         # ── /giveChar ─────────────────────────────────────────────────────────
 
-        @self.router.message(Command('giveChar'))
+        @self.router.message(Command('giveChar', 'givechar'))
         async def add_characteristic_command(message: Message):
             """Give random characteristic to player."""
             if message.from_user.id not in Settings.ADMIN_IDS:

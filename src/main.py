@@ -11,8 +11,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.redis import RedisStorage
-from aiogram.types import (BotCommand, BotCommandScopeChat, BotCommandScopeChatMember,
-                           BotCommandScopeDefault, ErrorEvent)
+from aiogram.types import ErrorEvent
 from redis.asyncio import Redis
 
 from config.settings import Settings
@@ -199,74 +198,8 @@ async def _main():
     boss_h.start_scheduler()
 
     # ── Register Telegram command menu ───────────────────────────────────────
-    all_commands = [
-        BotCommand(command="start",           description="Профиль / начать игру"),
-        BotCommand(command="pisunchik",       description="Прокачать писунчик"),
-        BotCommand(command="leaderboard",     description="Таблица лидеров"),
-        BotCommand(command="shop",            description="Магазин предметов"),
-        BotCommand(command="items",           description="Мой инвентарь"),
-        BotCommand(command="kazik",           description="Казино"),
-        BotCommand(command="roll",            description="Бросить кубик"),
-        BotCommand(command="trivia",          description="Запустить викторину"),
-        BotCommand(command="pet",             description="Мой питомец"),
-        BotCommand(command="danetka",         description="Загадать данетку"),
-        BotCommand(command="sdayus",          description="Сдаться в данетке"),
-        BotCommand(command="anekdot",         description="Случайный анекдот"),
-        BotCommand(command="wordle",          description="Статус Wordle дня"),
-        BotCommand(command="dungeon",         description="Данж дня: 10 комнат и мини-пуджик"),
-        BotCommand(command="wordle_test",     description="Тестовая ссылка в личку (адм)"),
-        BotCommand(command="event",           description="Поставить ивент/напоминание"),
-        BotCommand(command="events",          description="Список ивентов"),
-        BotCommand(command="event_del",       description="Удалить ивент по номеру"),
-        BotCommand(command="context_reset",   description="Сбросить краткосрочный контекст чата"),
-        BotCommand(command="reasoning",       description="Глубина раздумий: minimal/low/medium/high (сброс на minimal через 3ч тишины)"),
-        BotCommand(command="vow",             description="Обет бота: /vow_emoji [дни] [текст] — всё в чат только эмодзи, /vow_off"),
-        BotCommand(command="memory",          description="Показать память чата (адм)"),
-        BotCommand(command="memory_refresh",  description="Пересобрать память чата (адм)"),
-        BotCommand(command="memory_clear",    description="Стереть память: rolling | lore | all (адм)"),
-        BotCommand(command="memory_pin",      description="Закрепить легенду: текст или к<номер> (адм)"),
-        BotCommand(command="memory_unpin",    description="Открепить легенду по номеру (адм)"),
-        BotCommand(command="trace",           description="Как собран последний ответ Джарвиса (адм)"),
-        BotCommand(command="ai_stats",        description="Сводка AI за N дней: /ai_stats 3 (адм)"),
-        BotCommand(command="mem",             description="Память v2: /mem, /mem Юра, /mem all (адм)"),
-        BotCommand(command="mem_show",        description="Память v2: источники записи — /mem_show id (адм)"),
-        BotCommand(command="mem_forget",      description="Память v2: забыть запись — /mem_forget id (адм)"),
-        BotCommand(command="mem_fix",         description="Память v2: исправить — /mem_fix id текст (адм)"),
-        BotCommand(command="mem_run",         description="Память v2: разобрать новые сообщения сейчас (адм)"),
-        BotCommand(command="mem_lore",        description="Кандидаты в легенды с упоминаниями (адм)"),
-        BotCommand(command="mem_pin",         description="Закрепить кандидата в легенды — /mem_pin id (адм)"),
-        BotCommand(command="sho_tam_novogo",  description="Что нового в чате (адм)"),
-        BotCommand(command="analitika",       description="Аналитика за неделю (адм)"),
-        BotCommand(command="prompt",          description="Показать AI Identity"),
-        BotCommand(command="setprompt",       description="Заменить AI Identity (адм)"),
-        BotCommand(command="promptlog",       description="История версий Identity"),
-        BotCommand(command="promptshow",      description="Показать версию по номеру"),
-        BotCommand(command="rollback",        description="Откатиться на версию (адм)"),
-        BotCommand(command="grant",           description="Дать админ-доступ (адм)"),
-        BotCommand(command="revoke",          description="Отозвать админ-доступ"),
-        BotCommand(command="admins",          description="Список админов промпта"),
-    ]
-    # Admin commands stay protected in their handlers; the menu just doesn't show them
-    # to everyone. Admins get the full list in private chat and in every group.
-    admin_only = {
-        "wordle_test", "memory", "memory_refresh", "memory_clear", "memory_pin", "memory_unpin",
-        "trace", "ai_stats", "mem", "mem_show", "mem_forget", "mem_fix", "mem_run", "mem_lore", "mem_pin",
-        "sho_tam_novogo", "analitika", "prompt", "setprompt", "promptlog", "promptshow", "rollback",
-        "grant", "revoke", "admins",
-    }
-    public_commands = [c for c in all_commands if c.command not in admin_only]
-    await bot.set_my_commands(public_commands, scope=BotCommandScopeDefault())
-    for admin_id in Settings.ADMIN_IDS:
-        scopes = [BotCommandScopeChat(chat_id=admin_id)] + [
-            BotCommandScopeChatMember(chat_id=chat_id, user_id=admin_id)
-            for chat_id in Settings.CHAT_IDS.values()
-        ]
-        for scope in scopes:
-            try:
-                await bot.set_my_commands(all_commands, scope=scope)
-            except Exception as error:  # e.g. bot not in that chat
-                logger.warning("Could not set admin commands for %s: %s", scope, error)
-    logger.info("Bot commands registered")
+    from services.command_menu import register_commands
+    await register_commands(bot, quote_chat())
 
     try:
         await bot.send_message(Settings.ADMIN_IDS[0], 'Bot restarted (aiogram v3)!')
