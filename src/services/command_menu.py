@@ -142,6 +142,12 @@ def menu(archive, chat=None, *, private=False, admin=False):
         items["jarvis_me"] = "Настройки общения с Джарвисом · on, off, reset"
     if chat is not None and chat == social.group() and enabled("LIFE"):
         items.update(LIFE)
+        if enabled("PLAYER"):
+            items.update({
+                "jarvis_player": "Игровой профиль Джарвиса",
+                "jarvis_wallet": "Баланс и история жетонов Джарвиса",
+                "jarvis_pet": "Пиксель · питомец Джарвиса",
+            })
     if chat is not None and chat == archive and any(enabled(k) for k in ("WHO", "FLASHBACKS", "LORE")):
         items["quote"] = "Разрешить свою фразу для игр · ответом"
         items["unquote"] = "Убрать цитату ответом · без ответа убрать ВСЕ свои"

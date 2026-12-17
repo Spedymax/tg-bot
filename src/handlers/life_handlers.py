@@ -1,14 +1,19 @@
 """On-demand story pages, no proactive messages or paid calls."""
+import logging
 from datetime import datetime
 
 from aiogram import F, Router
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from services.jarvis_case import case_for
+from services.jarvis_player import Player, PETS
 from aiogram.filters import Command, StateFilter
 
 from handlers.jarvis_sprint import emoji_only
 from services.ai_budget import enabled
 from services import jarvis_life as life, jarvis_personality as social
+
+
+log = logging.getLogger(__name__)
 
 
 class LifeHandlers:
@@ -18,6 +23,50 @@ class LifeHandlers:
         self.router = Router()
         self.router.message.register(self.show, StateFilter(None), Command("diary", "dream", "goal", "job", "case"))
         self.router.callback_query.register(self.guess, F.data.startswith("jcase:"))
+        self.player = Player(self.sql) if enabled("PLAYER") else None
+        if self.player:
+            self.router.message.register(self.show, StateFilter(None),
+                                         Command("jarvis_player", "jarvis_wallet", "jarvis_pet"))
+            self.router.callback_query.register(self.care, F.data.startswith("jcare:"))
+
+    async def setup(self):
+        if self.player:
+            await self.player.setup()
+
+    async def care(self, call):
+        today = datetime.now(life.KYIV).date()
+        if (not self.player or not call.message or call.message.chat.id != social.group()
+                or call.data != f"jcare:{today}" or call.from_user.is_bot):
+            return await call.answer("Открой свежую карточку /jarvis_pet.")
+        if emoji_only(call.message.chat.id):
+            return await call.answer("🤐⏳")
+        reply = await self.player.care(call.message.chat.id, today)
+        return await call.answer(reply, show_alert=True)
+
+    async def profile(self, m, cmd):
+        today = datetime.now(life.KYIV).date()
+        chat = m.chat.id
+        markup = None
+        if cmd == "/jarvis_wallet":
+            text = await self.player.wallet(chat)
+        else:
+            state = await self.player.profile(chat)
+            if cmd == "/jarvis_player":
+                text = state.card(today)
+            else:
+                text = state.pet() + f"\nЖетонов у Джарвиса — {state.balance}."
+                if state.xp >= PETS.xp_thresholds["max_xp"]:
+                    text += "\nПиксель достиг максимального уровня."
+                elif state.last_care == today:
+                    text += "\nНа сегодня хватит. Возвращайся завтра!"
+                elif not state.balance:
+                    text += "\nЗаработайте жетон в /case."
+                else:
+                    text += "\nОдна тренировка в день на всю группу. Плачу из своего кошелька."
+                    label = "Согреть яйцо" if state.xp < PETS.xp_thresholds["egg_to_baby"] else "Тренировать"
+                    button = InlineKeyboardButton(text=f"{label} · −1 жетон · +10 XP", callback_data=f"jcare:{today}")
+                    markup = InlineKeyboardMarkup(inline_keyboard=[[button]])
+        return await m.answer(text, reply_markup=markup, parse_mode=None, protect_content=True)
 
     async def guess(self, call):
         today = datetime.now(life.KYIV).date()
@@ -26,7 +75,19 @@ class LifeHandlers:
             return await call.answer("Это дело уже закрыто. Новое — /case.")
         if emoji_only(call.message.chat.id):
             return await call.answer("🤐⏳")
-        return await call.answer(case_for(today).verdict(int(call.data[-1])), show_alert=True)
+        case = case_for(today)
+        guess = int(call.data[-1])
+        text = case.verdict(guess)
+        if self.player and guess == case.answer and not call.from_user.is_bot:
+            try:
+                if await self.player.earn(call.message.chat.id, today):
+                    text += "\n+1 жетон Джарвису! /jarvis_pet"
+                else:
+                    text += "\nЖетон за сегодня уже получен."
+            except Exception:
+                log.exception("Jarvis case reward unavailable")
+                text += "\nПроверь /jarvis_wallet и попробуй ещё раз."
+        return await call.answer(text, show_alert=True)
 
     async def investigation(self, m):
         if self.director and not await self.director.allow(m.chat.id):
@@ -46,6 +107,8 @@ class LifeHandlers:
             return await m.answer("🤐⏳")
         parts = m.text.split()
         cmd = parts[0].split("@")[0]
+        if self.player and cmd.startswith("/jarvis_"):
+            return await self.profile(m, cmd)
         if cmd == "/case":
             return await self.investigation(m)
         if cmd == "/diary" and len(parts) > 1 and (len(parts) != 2 or parts[1] not in tuple("1234567")):

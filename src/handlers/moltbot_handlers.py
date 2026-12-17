@@ -2239,6 +2239,8 @@ class MoltbotHandlers:
             if actor_id and social.active(chat_id) and social.mode() == "inject":
                 try:
                     state = await asyncio.wait_for(self.personality.state(chat_id, actor_id), 0.5)
+                    if state and enabled("PLAYER"):
+                        state = await social.with_player(state, user_text, chat_id, self.db.execute_query_strict)
                     social_token = _SOCIAL_TURN.set((chat_id, trace, state))
                 except Exception:
                     logger.warning("Personality unavailable, using base voice", exc_info=True)

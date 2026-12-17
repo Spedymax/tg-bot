@@ -14,7 +14,7 @@ def configured(monkeypatch):
     chat = Settings.CHAT_IDS["main"]
     monkeypatch.setenv("JARVIS_PERSONALITY_CHAT_ID", str(chat))
     monkeypatch.setenv("JARVIS_PERSONALITY", "inject")
-    for key in ("WHO", "FLASHBACKS", "LORE", "LIFE", "HUMOR"):
+    for key in ("WHO", "FLASHBACKS", "LORE", "LIFE", "HUMOR", "PLAYER"):
         monkeypatch.setenv("JARVIS_" + key, "1")
     return chat
 
@@ -32,7 +32,7 @@ def test_scopes(configured, monkeypatch):
     assert {"features", "jarvis_state", "budget", "humor", "jarvis_debug"} <= names(menu(chat, private=True, admin=True))
     assert "humor" not in names(menu(chat, chat, admin=True))
     assert group <= names(menu(chat, chat, admin=True))
-    for k in ("WHO", "FLASHBACKS", "LORE", "LIFE", "HUMOR"):
+    for k in ("WHO", "FLASHBACKS", "LORE", "LIFE", "HUMOR", "PLAYER"):
         monkeypatch.setenv("JARVIS_" + k, "0")
     assert not {"who", "finish", "legend", "job", "quote"} & names(menu(chat, chat))
     assert "humor" not in names(menu(chat, private=True, admin=True))

@@ -161,7 +161,9 @@ async def _main():
     dp.include_router(moltbot_h.sprint.router)
     if enabled("LIFE"):
         from handlers.life_handlers import LifeHandlers
-        dp.include_router(LifeHandlers(db_manager, moltbot_h.sprint.director).router)
+        life_h = LifeHandlers(db_manager, moltbot_h.sprint.director)
+        await life_h.setup()
+        dp.include_router(life_h.router)
     dp.include_router(moltbot_h.router)
     # wordle_h BEFORE game_h/admin_h: its CommandStart(deep_link=True) handler must see
     # "/start wordle" before their unconditional Command('start') handlers swallow it.

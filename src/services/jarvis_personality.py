@@ -105,13 +105,14 @@ class State:
     count: int
     reason_target: int | None = None
     humor: str = ""
+    player_info: str = ""
 
     def hint(self, text):
         if self.tone == "пауза" or STOP.search(text):
             return "Собеседник просил остановиться. Оставь подколы, не возвращайся к прошлым шуткам."
         if SocialDecisionService.quiet(text):
             return ""
-        parts = []
+        parts = [self.player_info] if self.player_info and PLAYER_QUESTION.search(text) else []
         if self.humor and not self.tone.startswith("сдержаннее") and not self.mood.startswith("тихое"):
             parts.append(self.humor.rstrip("."))
         if self.mood != "ровное":
@@ -128,6 +129,29 @@ class State:
         if not parts:
             return ""
         return "Манера Джарвиса. " + ". ".join(parts) + ". Не объясняй механику, не выдумывай факты."
+
+
+PLAYER_QUESTION = re.compile(
+    r"\b(?:пиксел(?:ь|я|ю|ем|е)|тво(?:й|его|ему|им) питом(?:ец|ца|цу|цем)|"
+    r"у тебя (?:есть )?питомец|сколько у тебя жетонов|сколько дел ты раскрыл|твой игровой профиль)\b", re.I)
+
+
+async def with_player(state, text, chat, sql):
+    if (not state or state.tone == "пауза" or not active(chat) or mode() != "inject"
+            or not enabled("LIFE") or not enabled("PLAYER") or SocialDecisionService.quiet(text)
+            or STOP.search(text) or not PLAYER_QUESTION.search(text)):
+        return state
+    try:
+        from services.jarvis_player import Player, PETS
+        profile = await asyncio.wait_for(Player(sql).profile(chat), 0.15)
+        stage = PETS.get_stage_name(PETS.get_stage_from_xp(profile.xp))
+        info = (f"Твой игровой питомец Пиксель, стадия «{stage}», {profile.xp} XP. "
+                f"Вместе с чатом раскрыто дел — {profile.solved}. Баланс жетонов — {profile.balance}. "
+                "Жетоны только для /jarvis_pet. Не обещай переводы и не изображай транзакции")
+        return replace(state, player_info=info)
+    except Exception:
+        log.warning("Player context unavailable", exc_info=True)
+        return state
 
 
 def derive(rows, user_id, now):
