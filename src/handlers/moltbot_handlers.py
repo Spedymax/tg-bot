@@ -29,7 +29,18 @@ from services import llm_trace
 from services.persona_tools import WEB_SEARCH_TOOL
 from services.media_understanding import MediaUnderstanding
 from services.link_reader import links_block, extract_urls
-from services import memory_v2
+from services import memory_v2, jarvis_personality as social
+
+# Bound to a single reply, including retries. No actor ID is added to provider prompts.
+_SOCIAL_TURN = contextvars.ContextVar("jarvis_social_turn", default=None)
+
+
+def _social_state(chat_id):
+    bound = _SOCIAL_TURN.get()
+    if bound and bound[0] == chat_id and bound[1] is llm_trace.current():
+        return bound[2]
+    return None
+
 
 _BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 CHAT_SUMMARY_PATH = os.path.join(_BASE_DIR, 'data', 'chat-summary.md')
@@ -255,6 +266,7 @@ class MoltbotHandlers:
         self.bot = bot
         self.db = db_manager
         self.sprint = JarvisSprint(db_manager)
+        self.personality = social.PersonalityService(db_manager)
         self.router = Router()
         self._bot_username = None  # lazily cached
         self._history_reset_time: dict[int, datetime] = {}  # chat_id → reset timestamp
@@ -1306,6 +1318,11 @@ class MoltbotHandlers:
     async def _summary_nightly_loop(self):
         while True:
             await asyncio.sleep(self._seconds_until_nightly_summary(datetime.now(timezone.utc)))
+            if social.mode() != "off":
+                try:
+                    await self.personality.prune()
+                except Exception:
+                    logger.exception("Could not prune old personality signals")
             for chat_id in CHAT_KEYS:
                 self._last_summary_update[chat_id] = datetime.now(timezone.utc)
                 ok, detail = await self._update_summary(chat_id)
@@ -1474,8 +1491,12 @@ class MoltbotHandlers:
             author_id, _ = memory_v2.resolve_subject(sender_name)
             # Only people the message asks about; names in quoted headers or «опиши Юре» don't count.
             mentioned = memory_v2.asked_about(user_text)
+            state = _social_state(chat_id)
+            extra = {}
+            if state and state.tone != "пауза" and not SocialDecisionService.quiet(user_text):
+                extra["moments"] = state.moments
             items = await self._get_memory_store().retrieve(
-                chat_id, user_text, author_id, mentioned, datetime.now(timezone.utc))
+                chat_id, user_text, author_id, mentioned, datetime.now(timezone.utc), **extra)
         except Exception as e:
             logger.warning(f"MoltBot: memory retrieval failed: {e}")
             items = []
@@ -1603,6 +1624,10 @@ class MoltbotHandlers:
         old = {getattr(r, "emoji", None) for r in (event.old_reaction or [])}
         added = [r.emoji for r in (event.new_reaction or [])
                  if getattr(r, "type", "") == "emoji" and r.emoji not in old]
+        if social.active(event.chat.id) and event.user and not event.user.is_bot:
+            emojis = [getattr(r, "emoji", None) for r in event.new_reaction or []]
+            await self.personality.record(event.chat.id, event.user.id, event.message_id,
+                                          "reaction", social.emoji_signal(emojis), event.date)
         if not added:
             return
         is_jarvis, trace_id = await self._trace_for_message(event.chat.id, event.message_id)
@@ -1635,6 +1660,11 @@ class MoltbotHandlers:
     async def _record_text_feedback(self, message) -> None:
         text = message.text or ""
         polarity = -1 if self._NEGATIVE_FEEDBACK_RE.search(text) else 1 if self._POSITIVE_FEEDBACK_RE.search(text) else 0
+        if (social.active(message.chat.id) and message.reply_to_message and message.from_user
+                and not message.from_user.is_bot and not message.sender_chat):
+            await self.personality.record(message.chat.id, message.from_user.id,
+                                          message.reply_to_message.message_id, "text",
+                                          social.text_signal(text), message.date)
         if not polarity or message.reply_to_message is None:
             return
         target = message.reply_to_message.message_id
@@ -1700,6 +1730,8 @@ class MoltbotHandlers:
             prompt_version = getattr(prompt_service, "_cache_version_id", None)
         except Exception:
             identity = ""
+        state = _social_state(chat_id)
+        hint = state.hint(user_text) if state else ""
         memory_block = await self._retrieve_memory(sender_name, user_text, chat_id)
         snapshot = self._get_context_builder().build(
             identity=identity,
@@ -1710,7 +1742,7 @@ class MoltbotHandlers:
             history=history,
             sender_name=sender_name,
             user_text=user_text,
-            post_prompt="\n".join(p_ for p_ in (self._POST_PROMPT_BASE, self._repetition_hint(history),
+            post_prompt="\n".join(p_ for p_ in (self._POST_PROMPT_BASE, self._repetition_hint(history), hint,
                                                  REACT_REPLY_HINT if _REACT_OPTION.get() else "") if p_),
             clock=self._clock_text(),
             overlay="\n\n".join(p_ for p_ in (self._persona_overlay(), self._vow_overlay(chat_id)) if p_),
@@ -1719,6 +1751,8 @@ class MoltbotHandlers:
         trace = llm_trace.current()
         if trace:
             trace.sections = dict(snapshot.section_chars)
+            if hint:
+                trace.sections["personality"] = len(hint)
             trace.prompt_version = prompt_version
         return snapshot
 
@@ -2192,7 +2226,7 @@ class MoltbotHandlers:
     async def _ask_moltbot_routed(self, sender_name: str, user_text: str,
                                   chat_context: str,
                                   history: list[str] | None = None,
-                                  chat_id: int | None = None) -> str:
+                                  chat_id: int | None = None, *, actor_id: int | None = None) -> str:
         """Traced persona reply: one llm_traces row per call, whatever route answers."""
         if llm_trace.current() is not None:  # nested call (e.g. re-ask after search)
             return await self._ask_moltbot_routed_untraced(
@@ -2200,7 +2234,14 @@ class MoltbotHandlers:
             )
         trace, token = llm_trace.begin("persona", chat_id)
         reply = None
+        social_token = None
         try:
+            if actor_id and social.active(chat_id) and social.mode() == "inject":
+                try:
+                    state = await asyncio.wait_for(self.personality.state(chat_id, actor_id), 0.5)
+                    social_token = _SOCIAL_TURN.set((chat_id, trace, state))
+                except Exception:
+                    logger.warning("Personality unavailable, using base voice", exc_info=True)
             reply = await self._ask_moltbot_routed_untraced(
                 sender_name, user_text, chat_context, history, chat_id
             )
@@ -2215,6 +2256,8 @@ class MoltbotHandlers:
             trace.finish(f"error:{type(e).__name__}")
             raise
         finally:
+            if social_token is not None:
+                _SOCIAL_TURN.reset(social_token)
             llm_trace.end(token)
             llm_trace.persist_in_background(trace, getattr(self, "db", None))
 
@@ -2863,7 +2906,8 @@ class MoltbotHandlers:
             try:
                 async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
                     reply = await self._ask_moltbot_routed(
-                        sender_name, user_text, chat_context, history, message.chat.id
+                        sender_name, user_text, chat_context, history, message.chat.id,
+                        actor_id=message.from_user.id if not message.sender_chat else None,
                     )
                 emoji = self._reaction_from_reply(reply)  # never leak the marker as text
                 if emoji:
@@ -3130,6 +3174,9 @@ class MoltbotHandlers:
                     _remove_memory_file(CHAT_LORE_PATH, chat_id)
                     _remove_memory_file(CHAT_LORE_CANDIDATES_PATH, chat_id)
                     removed.append("закреплённые внутряки и кандидаты")
+                if scope == "all":
+                    await self.personality.clear(chat_id)
+                    removed.append("сигналы характера")
                 logger.info(f"MoltBot: memory_clear {scope} for chat {chat_id} by {message.from_user.id}")
                 await message.reply("🧠 Стёрто: " + "; ".join(removed) + ".")
             except Exception as e:
@@ -3506,7 +3553,8 @@ class MoltbotHandlers:
             try:
                 async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
                     reply = await self._ask_moltbot_routed(
-                        sender_name, user_text, chat_context, history, message.chat.id
+                        sender_name, user_text, chat_context, history, message.chat.id,
+                        actor_id=message.from_user.id if not message.sender_chat else None,
                     )
                 emoji = self._reaction_from_reply(reply)
                 if emoji:
@@ -3543,6 +3591,13 @@ class MoltbotHandlers:
             await self._store_user_message(message)
             self._maybe_update_summary(message.chat.id)
             self._maybe_extract_memory(message.chat.id)
+            if social.active(message.chat.id) and social.mode() == "inject":
+                try:
+                    if await self.personality.paused(message.chat.id, message.from_user.id):
+                        return
+                except Exception:
+                    logger.warning("Cannot check pause, skipping optional interaction", exc_info=True)
+                    return
             if enabled("FLASHBACKS"):
                 try:
                     if await self.sprint.flashback(message):
@@ -3597,7 +3652,8 @@ class MoltbotHandlers:
             try:
                 async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
                     reply = await self._ask_moltbot_routed(
-                        sender_name, combined_text, chat_context, history, message.chat.id
+                        sender_name, combined_text, chat_context, history, message.chat.id,
+                        actor_id=message.from_user.id if not message.sender_chat else None,
                     )
                 if reply and reply.strip():
                     sent = await self._send_long_reply(message, reply)
@@ -3661,7 +3717,8 @@ class MoltbotHandlers:
             try:
                 async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
                     reply = await self._ask_moltbot_routed(
-                        sender_name, combined_text, chat_context, history, message.chat.id
+                        sender_name, combined_text, chat_context, history, message.chat.id,
+                        actor_id=message.from_user.id if not message.sender_chat else None,
                     )
                 if reply and reply.strip():
                     sent = await self._send_long_reply(message, reply)

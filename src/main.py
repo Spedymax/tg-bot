@@ -34,6 +34,7 @@ from handlers.trivia_handlers import TriviaHandlers
 from handlers.miniapp_handlers import MiniAppHandlers
 from handlers.health_alert_handlers import HealthAlertHandlers
 from handlers.moltbot_handlers import MoltbotHandlers
+from handlers.personality_handlers import PersonalityHandlers
 from handlers.pet_handlers import PetHandlers
 from handlers.court_handlers import CourtHandlers
 from handlers.weekly_highlight_handlers import WeeklyHighlightHandlers
@@ -142,6 +143,8 @@ async def _main():
     dp.include_router(boss_h.router)
     # Pet setup messages must reach their FSM before generic replies/admin logging.
     dp.include_router(pet_h.router)
+    await moltbot_h.personality.setup()
+    dp.include_router(PersonalityHandlers(moltbot_h.personality).router)
     await moltbot_h.sprint.setup()
     dp.include_router(moltbot_h.sprint.router)
     dp.include_router(moltbot_h.router)

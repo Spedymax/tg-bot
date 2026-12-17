@@ -307,7 +307,8 @@ def _similar(a: str, b: str) -> bool:
     return len(wa & wb) / min(len(wa), len(wb)) >= 0.6
 
 
-def rank(items: list[dict], author_id: int | None, mentioned: set[int], now: datetime) -> list[dict]:
+def rank(items: list[dict], author_id: int | None, mentioned: set[int], now: datetime,
+         moments: frozenset[int] = frozenset()) -> list[dict]:
     """Score retrieved rows (they carry `fts` = ts_rank). A memory needs topical relevance
     or its subject explicitly named/replied to — being the author alone is not enough,
     otherwise every question would drag the asker's memories along."""
@@ -332,6 +333,11 @@ def rank(items: list[dict], author_id: int | None, mentioned: set[int], now: dat
         if it.get("kind") == "attributed_claim" and subject not in mentioned and subject != author_id:
             score -= 0.3                          # hearsay only when that person is in the scene
         if score >= MIN_SCORE:
+            # Applause can reorder relevant episodes, never make an irrelevant one eligible.
+            if (moments and it.get("kind") == "episode" and not it.get("sensitive")
+                    and not (used and now - used < RECENT_USE_WINDOW)
+                    and moments.intersection(it.get("source_message_ids") or [])):
+                score += 0.18
             scored.append({**it, "score": round(score, 3)})
     scored.sort(key=lambda r: r["score"], reverse=True)
     out, used_chars = [], 0
@@ -548,7 +554,7 @@ class MemoryStore:
 
     # ── read path ───────────────────────────────────────────────────────
     async def retrieve(self, chat_id: int, text: str, author_id: int | None, mentioned: set[int],
-                       now: datetime) -> list[dict]:
+                       now: datetime, moments: frozenset[int] = frozenset()) -> list[dict]:
         subjects = set(mentioned) | ({author_id} if author_id else set())
         exact, prefix = fts_queries(text)
         cols = _ITEM_COLS + ", fts"
@@ -560,7 +566,7 @@ class MemoryStore:
             "WHERE subject_user_id = ANY(%s) OR v @@ to_tsquery('russian', %s) OR v @@ to_tsquery('simple', %s) "
             "LIMIT 60",
             (exact, prefix, chat_id, list(subjects) or [0], exact, prefix))
-        items = rank([_row(r, cols) for r in rows], author_id, mentioned, now)
+        items = rank([_row(r, cols) for r in rows], author_id, mentioned, now, moments)
         if len(items) < RETRIEVE_LIMIT and not any(it["kind"] == "open_loop" for it in items):
             loops = await self._q(
                 f"SELECT {_ITEM_COLS} FROM memory_items WHERE chat_id = %s AND status = 'active' "

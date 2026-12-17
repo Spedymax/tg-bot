@@ -1,0 +1,228 @@
+"""Small, reversible signals about Jarvis's interactions. No chat text or extra LLM calls."""
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import logging
+import os
+import re
+
+from config.settings import Settings
+from services.social_decision import SocialDecisionService
+
+log = logging.getLogger(__name__)
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS jarvis_social_prefs (
+        chat_id bigint NOT NULL, user_id bigint NOT NULL, disabled boolean NOT NULL,
+        PRIMARY KEY(chat_id,user_id))""",
+    """CREATE TABLE IF NOT EXISTS jarvis_social_events (
+        chat_id bigint NOT NULL, actor bigint NOT NULL, target bigint NOT NULL,
+        source_row bigint NOT NULL, owner_id bigint NOT NULL, channel text NOT NULL,
+        signal text NOT NULL, at_time timestamptz NOT NULL,
+        PRIMARY KEY(chat_id,actor,target,channel))""",
+    """CREATE INDEX IF NOT EXISTS jarvis_social_recent
+        ON jarvis_social_events(chat_id,at_time DESC)""",
+)
+
+# Only genuine persona replies can affect a relationship. Human messages can
+# collect applause for an existing memory episode, never for a profile fact.
+WRITE = """INSERT INTO jarvis_social_events
+    (chat_id,actor,target,source_row,owner_id,channel,signal,at_time)
+    SELECT m.chat_id,%s,m.message_id,m.id,m.user_id,%s,%s,%s FROM messages m
+    WHERE m.chat_id=%s AND m.message_id=%s AND m.user_id<>%s
+      AND ((m.user_id=0 AND m.name='Jarvis') OR (m.user_id>0 AND %s='reaction'))
+      AND NOT EXISTS (SELECT 1 FROM jarvis_social_prefs p WHERE p.chat_id=m.chat_id
+                      AND p.user_id IN (%s,m.user_id) AND p.disabled)
+    ON CONFLICT(chat_id,actor,target,channel) DO UPDATE SET
+      signal=excluded.signal,at_time=excluded.at_time
+    WHERE excluded.at_time >= jarvis_social_events.at_time
+      AND excluded.signal IS DISTINCT FROM jarvis_social_events.signal"""
+RECENT = """SELECT actor,target,source_row,owner_id,signal,at_time
+    FROM jarvis_social_events WHERE chat_id=%s AND at_time>now()-interval '30 days'
+    AND signal <> 'neutral' ORDER BY at_time DESC LIMIT 600"""
+PREF = """INSERT INTO jarvis_social_prefs VALUES (%s,%s,%s)
+          ON CONFLICT(chat_id,user_id) DO UPDATE SET disabled=excluded.disabled"""
+PURGE = """DELETE FROM jarvis_social_events WHERE chat_id=%s AND (actor=%s OR owner_id=%s)"""
+
+STOP = re.compile(
+    r"(?:^|[,.!?:]\s*)(?:ну |да |всё |все )?(?:хватит|стоп|завязывай)\b"
+    r"(?=\s*(?:$|[,.!?]|уже|про |с |шут|это|эту|тролл))"
+    r"|\b(?:отстань|заткнись|не шути|не смешно|не тащи|не подкалывай)\b", re.I)
+THANK = re.compile(r"\b(?:спасибо|красавчик|выручил|респект|благодарю|молодец)\b", re.I)
+LAUGH = re.compile(r"(?:(?:ах|ха){2,}|\bору\b|[😂🤣😁])", re.I)
+DUEL = re.compile(r"\b(?:спорим|реванш|слабо|вызываю на дуэль|давай поспорим)\b", re.I)
+LABELS = {"stop": "просьба остановиться", "cool": "негативная реакция",
+          "laugh": "общая шутка", "warm": "поддержка", "duel": "вызов"}
+INTERESTS = ("шахматы", "нелепые изобретения", "дворовый футбол", "космические экспедиции",
+             "детективы", "история видеоигр", "кулинарные эксперименты", "скандинавские мифы")
+
+
+def mode():
+    value = os.getenv("JARVIS_PERSONALITY", "off").lower()
+    return value if value in ("shadow", "inject") else "off"
+
+
+def group():
+    raw = os.getenv("JARVIS_PERSONALITY_CHAT_ID", str(Settings.CHAT_IDS["main"]))
+    return int(raw) if re.fullmatch(r"-[1-9][0-9]*", raw) else None
+
+
+def active(chat_id):
+    return chat_id is not None and chat_id == group() and mode() != "off"
+
+
+def text_signal(text):
+    if STOP.search(text):
+        return "stop"
+    if SocialDecisionService.quiet(text):
+        return None
+    for pattern, kind in ((THANK, "warm"), (DUEL, "duel"), (LAUGH, "laugh")):
+        if pattern.search(text):
+            return kind
+    return None
+
+
+def emoji_signal(emojis):
+    values = {e.replace("\ufe0f", "") for e in emojis if e}
+    if values & {"👎", "😡", "🤬", "🤮"}:
+        return "cool"
+    if values & {"🤣", "😂", "😁"}:
+        return "laugh"
+    if values & {"❤", "❤‍🔥", "👍", "👏", "🔥", "🥰", "💯"}:
+        return "warm"
+    return "neutral"
+
+
+@dataclass(frozen=True)
+class State:
+    mood: str
+    tone: str
+    interest: str
+    reason: str
+    moments: frozenset[int]
+    count: int
+    reason_target: int | None = None
+
+    def hint(self, text):
+        if self.tone == "пауза" or STOP.search(text):
+            return "Собеседник просил остановиться. Оставь подколы, не возвращайся к прошлым шуткам."
+        if SocialDecisionService.quiet(text):
+            return ""
+        parts = []
+        if self.mood != "ровное":
+            parts.append("Настроение — " + self.mood)
+        if self.tone != "обычно" and not self.mood.startswith("тихое"):
+            parts.append("С этим собеседником — " + self.tone)
+        if re.search(r"\b(?:чем увлекаешься|твои увлечения|тво[её] хобби|чем занят)\b", text, re.I):
+            parts.append("Твоё игровое увлечение на эти две недели — " + self.interest)
+        if not parts:
+            return ""
+        return "Манера Джарвиса. " + ". ".join(parts) + ". Не объясняй механику, не выдумывай факты."
+
+
+def derive(rows, user_id, now):
+    """Fold evidence as of now. At most one vote per person and target."""
+    people = defaultdict(set)
+    by_target = set()
+    recent = {}
+    counts = defaultdict(float)
+    reason = "пока мало сигналов"
+    pause = None
+    latest = None
+    personal = 0
+    for actor, target, source, owner, signal, when in sorted(rows, key=lambda r: r[5], reverse=True):
+        age = (now - when).total_seconds() / 3600
+        if not 0 <= age < 720 or signal not in LABELS:
+            continue
+        if owner:
+            if owner != actor and signal in ("warm", "laugh") and age < 168:
+                people[source].add(actor)
+            continue
+        if actor == user_id and signal == "stop" and age < 24:
+            pause = pause or target
+        if (actor, target) in by_target:
+            continue
+        by_target.add((actor, target))
+        if age < 4:
+            recent.setdefault(actor, signal)
+        if actor != user_id:
+            continue
+        if not personal:
+            reason = LABELS[signal]
+            latest = target
+        personal += 1
+        counts[signal] += 2 ** (-age / (24 * 10))
+
+    mood = "ровное"
+    if len(recent) >= 2:
+        if sum(v in ("stop", "cool") for v in recent.values()) >= 2:
+            mood = "тихое, отвечай спокойно и по делу"
+        elif not (set(recent.values()) & {"stop", "cool"}):
+            mood = "игривое" if "laugh" in recent.values() else "воодушевлённое"
+    tone = "обычно"
+    if pause:
+        tone, reason = "пауза", LABELS["stop"]
+    elif counts["cool"] + counts["stop"] >= 1.5:
+        tone = "сдержаннее, без подколов"
+    elif counts["duel"] >= 1.5:
+        tone = "дружеское соперничество"
+    elif counts["laugh"] >= 1.5:
+        tone = "можно коротко подхватить его шутку"
+    elif counts["warm"] + counts["laugh"] >= 1.5:
+        tone = "по-дружески, чуть теплее"
+    return State(mood, tone, INTERESTS[(now.date().toordinal() // 14) % len(INTERESTS)],
+                 reason, frozenset(k for k, voters in people.items() if len(voters) >= 2), personal, pause or latest)
+
+
+class PersonalityService:
+    def __init__(self, db):
+        self.db = db
+
+    async def setup(self):
+        if mode() != "off":
+            for query in SCHEMA:
+                await self.db.execute_query_strict(query)
+            await self.prune()
+
+    async def prune(self):
+        await self.db.execute_query_strict(
+            "DELETE FROM jarvis_social_events WHERE at_time < now()-interval '30 days'")
+
+    async def record(self, chat, user, target, channel, signal, when):
+        if not active(chat) or not user or user <= 0 or not signal:
+            return
+        try:
+            await self.db.execute_query_strict(WRITE, (user, channel, signal, when, chat, target,
+                                                       user, channel, user))
+        except Exception:
+            log.warning("Personality event skipped", exc_info=True)
+
+    async def paused(self, chat, user):
+        if mode() != "inject" or not active(chat) or not user:
+            return False
+        return bool(await self.db.execute_query_strict(
+            """SELECT 1 FROM jarvis_social_events WHERE chat_id=%s AND actor=%s
+               AND owner_id=0 AND signal='stop' AND at_time>now()-interval '24 hours' LIMIT 1""",
+            (chat, user)))
+
+    async def state(self, chat, user):
+        if not active(chat) or not user or user <= 0:
+            return None
+        sql = self.db.execute_query_strict
+        if await sql("SELECT 1 FROM jarvis_social_prefs WHERE chat_id=%s AND user_id=%s AND disabled",
+                     (chat, user)):
+            return None
+        return derive(await sql(RECENT, (chat,)), user, datetime.now(timezone.utc))
+
+    async def preference(self, chat, user, action):
+        if action not in ("on", "off", "reset"):
+            raise ValueError("invalid action")
+        async with self.db.connection() as conn:
+            async with conn.transaction():
+                if action != "reset":
+                    await conn.execute(PREF, (chat, user, action == "off"))
+                if action != "on":
+                    await conn.execute(PURGE, (chat, user, user))
+
+    async def clear(self, chat):
+        if await self.db.execute_query_strict("SELECT 1 WHERE to_regclass('jarvis_social_events') IS NOT NULL"):
+            await self.db.execute_query_strict("DELETE FROM jarvis_social_events WHERE chat_id=%s", (chat,))

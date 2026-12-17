@@ -13,6 +13,7 @@ from config.settings import Settings
 from services.vow_service import get_vow_service, EMOJI_ONLY
 from services.ai_budget import AIBudgetService, enabled, read_key, BudgetBlocked
 from services.social_decision import SocialDecisionService as Social
+from services.jarvis_personality import mode as personality_mode
 
 log = logging.getLogger(__name__)
 FLAGS = ("WHO", "FLASHBACKS", "SOCIAL_GATE", "BUDGET_GUARD", "KEY_GUARD", "ALLOW_GEMINI_MEDIA")
@@ -120,6 +121,7 @@ class JarvisSprint:
         if m.chat.type != "private" or not m.from_user or m.from_user.id not in Settings.ADMIN_IDS:
             return
         flags = "\n".join(f"{key} — {'вкл' if enabled(key) else 'выкл'}" for key in FLAGS)
+        flags += f"\nPERSONALITY — {personality_mode()}"
         if m.text.startswith("/jarvis_debug"):
             rows = await self.sql(
                 """SELECT final_model, COUNT(*), ROUND(SUM(cost_usd)::numeric, 4)
