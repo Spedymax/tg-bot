@@ -144,3 +144,16 @@ async def test_reply_cache_skips_paid_call(tmp_path, monkeypatch):
 
 def test_default_judge_is_free():
     assert judge.DEFAULT_JUDGE == judge.GEMINI_DIRECT
+
+
+def test_eval_key_policy(monkeypatch):
+    from evals.openrouter import api_key
+    monkeypatch.setenv("OPENROUTER_API_KEY", "bot")
+    monkeypatch.setenv("EVAL_OPENROUTER_API_KEY", "  ")
+    monkeypatch.delenv("EVAL_REQUIRE_KEY", raising=False)
+    assert api_key() == "bot"
+    monkeypatch.setenv("EVAL_REQUIRE_KEY", "1")
+    with pytest.raises(BudgetError):
+        api_key()
+    monkeypatch.setenv("EVAL_OPENROUTER_API_KEY", "experiment")
+    assert api_key() == "experiment"

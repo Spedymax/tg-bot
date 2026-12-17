@@ -12,7 +12,7 @@ import httpx
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 CREDITS_URL = "https://openrouter.ai/api/v1/credits"
-# Evals share the key with production Jarvis; never eat into what prod needs.
+# Even separate keys can share one account balance.
 PROD_RESERVE_USD = float(os.getenv("EVAL_PROD_RESERVE_USD", "3"))
 
 
@@ -39,6 +39,11 @@ def ensure_budget(estimated_usd: float, reserve_usd: float = PROD_RESERVE_USD) -
 
 
 def api_key() -> str:
+    dedicated = os.getenv("EVAL_OPENROUTER_API_KEY", "").strip()
+    if dedicated:
+        return dedicated
+    if os.getenv("EVAL_REQUIRE_KEY", "").lower() in {"1", "yes", "on", "true"}:
+        raise BudgetError("Set EVAL_OPENROUTER_API_KEY before running evaluations")
     key = os.getenv("OPENROUTER_API_KEY")
     if key:
         return key

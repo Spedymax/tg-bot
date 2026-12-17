@@ -110,3 +110,14 @@ async def test_through_real_aiogram_bot_and_session_chain(monkeypatch):
     (args,) = [c.args for c in db.execute_query.await_args_list]
     assert args[1][1] == "Какое растение…?" and args[1][2] == "Викторина" and args[1][3] == 161027
     await bot.session.close()
+
+
+@pytest.mark.asyncio
+async def test_quote_game_does_not_duplicate_text_in_ai_history():
+    from aiogram.methods import SendPoll
+    db = AsyncMock()
+    poll = SendPoll(chat_id=1, question="Кто это написал? «Приватная цитата»", options=["Лена", "Петя"])
+    await _module("handlers.jarvis_sprint")(OutgoingMessageLogger(db), poll, _resp())
+    await _drain()
+    params = db.execute_query.call_args.args[1]
+    assert params[1:3] == ("[Опрос] Кто это написал?", "Архив чата")

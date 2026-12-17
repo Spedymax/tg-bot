@@ -1,9 +1,20 @@
 """Utility functions for the bot."""
 import html
+import json
+from pathlib import Path
 import logging
 from typing import Optional, Tuple, List
 
 logger = logging.getLogger(__name__)
+
+
+GAME_DATA = Path(__file__).resolve().parents[2] / "assets" / "data"
+
+
+def load_game_data(name: str, directory: Path = GAME_DATA):
+    """Load a required game asset. Missing or invalid files must stop startup."""
+    with (directory / name).open(encoding="utf-8") as source:
+        return json.load(source)
 
 
 def registration_callback_data(player_id: int, name: str) -> str:

@@ -15,6 +15,7 @@ from config.settings import Settings
 from services.circuit_breaker import ollama_breaker, openrouter_breaker
 from handlers.moltbot_handlers import CHAT_LORE_PATH
 from services import llm_trace
+from services.ai_budget import BudgetBlocked, key_guard
 
 logger = logging.getLogger(__name__)
 
@@ -354,6 +355,8 @@ class DailyProphecyHandlers:
                 result = (data["choices"][0]["message"].get("content") or "").strip()
                 if result:
                     return result
+            except BudgetBlocked:
+                logger.info("DailyProphecy: skipping OpenRouter under budget policy")
             except Exception as e:
                 openrouter_breaker.record_failure()
                 logger.warning(f"DailyProphecy: OpenRouter error, falling back to Ollama: {e}")
@@ -380,8 +383,8 @@ class DailyProphecyHandlers:
     @staticmethod
     async def _openrouter_post(messages: list[dict]) -> dict:
         async with httpx.AsyncClient() as client:
-            r = await client.post(
-                "https://openrouter.ai/api/v1/chat/completions",
+            r = await key_guard.post(
+                client, "https://openrouter.ai/api/v1/chat/completions",
                 headers={"Authorization": f"Bearer {Settings.OPENROUTER_API_KEY}"},
                 json={"model": Settings.OPENROUTER_MODEL, "messages": messages,
                       "max_tokens": 1500, "temperature": 0.9},

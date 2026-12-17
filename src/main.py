@@ -3,7 +3,6 @@
 Telegram Bot — aiogram v3 async entry point
 """
 import asyncio
-import json
 import logging
 import os
 from logging.handlers import RotatingFileHandler
@@ -18,6 +17,7 @@ from redis.asyncio import Redis
 
 from config.settings import Settings
 from utils.json_logger import JSONFormatter
+from utils.helpers import load_game_data
 from middleware.logging_middleware import LoggingMiddleware
 from database.db_manager import DatabaseManager
 from database.player_service import PlayerService
@@ -123,13 +123,7 @@ async def _main():
     dp.message.outer_middleware(BossRiddleMiddleware(boss_h))
 
     # ── Load shop data (JSON assets) ──────────────────────────────────────────
-    _assets = os.path.join(os.path.dirname(__file__), '..', 'assets', 'data')
-
-    def _load_json(name):
-        with open(os.path.join(_assets, name), encoding='utf-8') as f:
-            return json.load(f)
-
-    shop_h.load_shop_data(_load_json('shop.json'), _load_json('statuetki.json'))
+    shop_h.load_shop_data(load_game_data('shop.json'), load_game_data('statuetki.json'))
 
     # ── Cross-handler wiring ──────────────────────────────────────────────────
     quiz_scheduler = QuizScheduler(bot, db_manager, trivia_h.trivia_service)
@@ -148,6 +142,8 @@ async def _main():
     dp.include_router(boss_h.router)
     # Pet setup messages must reach their FSM before generic replies/admin logging.
     dp.include_router(pet_h.router)
+    await moltbot_h.sprint.setup()
+    dp.include_router(moltbot_h.sprint.router)
     dp.include_router(moltbot_h.router)
     # wordle_h BEFORE game_h/admin_h: its CommandStart(deep_link=True) handler must see
     # "/start wordle" before their unconditional Command('start') handlers swallow it.

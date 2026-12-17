@@ -8,6 +8,8 @@ from unittest.mock import Mock, patch, MagicMock
 import sys
 import os
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from datetime import datetime, timezone, timedelta
 
 # Add project paths
@@ -199,63 +201,25 @@ class TestDatabaseManager(unittest.TestCase):
             self.skipTest("Cannot import DatabaseManager")
 
 class TestJSONDataHandling(unittest.TestCase):
-    """Test JSON data file handling"""
-    
     def test_load_json_file_success(self):
-        """Test successful JSON file loading"""
-        try:
-            from main import TelegramBot
-            
-            # Create a temporary JSON file
-            test_data = {"test": "data", "items": [1, 2, 3]}
-            test_file = "/tmp/test_data.json"
-            
-            with open(test_file, 'w') as f:
-                json.dump(test_data, f)
-            
-            # Test loading
-            loaded_data = TelegramBot.load_json_file(test_file)
-            self.assertEqual(loaded_data, test_data)
-            
-            # Clean up
-            os.remove(test_file)
-            
-        except ImportError:
-            self.skipTest("Cannot import TelegramBot")
-        except Exception:
-            self.skipTest("Cannot create test file or load JSON")
+        from utils.helpers import load_game_data
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            data = {"name": "Чайник", "items": [1, 2, 3]}
+            (directory / "sample.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(load_game_data("sample.json", directory), data)
 
     def test_load_json_file_not_found(self):
-        """Test JSON file loading when file doesn't exist"""
-        try:
-            from main import TelegramBot
-            
-            # Test loading non-existent file
-            loaded_data = TelegramBot.load_json_file("/nonexistent/path/data.json")
-            self.assertEqual(loaded_data, {})  # Should return empty dict
-            
-        except ImportError:
-            self.skipTest("Cannot import TelegramBot")
+        from utils.helpers import load_game_data
+        with TemporaryDirectory() as tmp, self.assertRaises(FileNotFoundError):
+            load_game_data("missing.json", Path(tmp))
 
     def test_game_data_files_exist(self):
-        """Test that required game data files exist"""
-        required_files = [
-            '/home/spedymax/tg-bot/assets/data/char.json',
-            '/home/spedymax/tg-bot/assets/data/plot.json',
-            '/home/spedymax/tg-bot/assets/data/shop.json',
-            '/home/spedymax/tg-bot/assets/data/statuetki.json'
-        ]
-        
-        for file_path in required_files:
-            full_path = os.path.join('..', file_path)
-            if os.path.exists(full_path):
-                # File exists, try to load it
-                try:
-                    with open(full_path, 'r', encoding='utf-8') as f:
-                        data = json.load(f)
-                    self.assertIsInstance(data, (dict, list))
-                except json.JSONDecodeError:
-                    self.fail(f"Invalid JSON in {file_path}")
+        from utils.helpers import load_game_data
+        for name in ("char.json", "plot.json", "shop.json", "statuetki.json"):
+            with self.subTest(asset=name):
+                self.assertIsInstance(load_game_data(name), (dict, list))
+
 
 class TestUtilityFunctions(unittest.TestCase):
     """Test various utility functions"""

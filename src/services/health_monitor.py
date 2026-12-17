@@ -8,6 +8,7 @@ from html import escape
 import httpx
 
 from config.settings import Settings
+from services.ai_budget import BudgetBlocked, enabled, key_guard, limit
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +104,17 @@ class HealthMonitor:
             found.update(await self._check_openrouter_credits())
         except Exception as e:
             logger.warning(f"OpenRouter credit check failed: {e}")
+        if enabled("KEY_GUARD"):
+            try:
+                usage = await key_guard.snapshot()
+                ratio = usage.monthly / limit()
+                if ratio >= .75:
+                    band = next(n for n in (100, 95, 85, 75) if ratio >= n / 100)
+                    found[f"budget_{band}"] = (
+                        f"OpenRouter · весь ключ с резервами: {ratio:.0%} бюджета "
+                        f"(${usage.monthly:.2f} из ${limit():.2f})")
+            except (BudgetBlocked, ValueError):
+                found["budget_offline"] = "Не удалось проверить бюджет. Облачные вызовы приостановлены."
         now = time.time()
         out = []
         for key, text in found.items():
@@ -150,7 +162,7 @@ class HealthMonitor:
             "FROM llm_traces WHERE kind = 'persona' AND outcome = 'ok' AND created_at > NOW() - INTERVAL '6 hours'")
         if fallback and fallback[0][0] >= 5 and fallback[0][1] * 2 >= fallback[0][0]:
             issues["persona_fallback"] = (f"Джарвис: {fallback[0][1]} из {fallback[0][0]} ответов за 6 ч ушли "
-                                          "в фоллбэк (основной маршрут OpenRouter/Grok не отвечает)")
+                                          "в фоллбэк (основной маршрут OpenRouter не отвечает)")
         return issues
 
     async def _check_openrouter_credits(self) -> dict[str, str]:

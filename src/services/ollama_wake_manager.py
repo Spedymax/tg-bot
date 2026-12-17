@@ -323,6 +323,8 @@ class OllamaWakeManager:
             logger.error("OllamaWakeManager: TOGETHER_API_KEY not configured, cannot use fallback")
             return ""
         try:
+            from services.ai_budget import check_route
+            check_route("together")
             r = httpx.post(
                 "https://api.together.xyz/v1/chat/completions",
                 headers={"Authorization": f"Bearer {Settings.TOGETHER_API_KEY}"},

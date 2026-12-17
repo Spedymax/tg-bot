@@ -375,7 +375,7 @@ class EntertainmentHandlers:
 
     async def send_pirate_song(self, message: Message):
         """Send random pirate song"""
-        songs_folder = '/home/spedymax/tg-bot/assets/audio/pirat-songs'
+        songs_folder = os.path.join(os.path.dirname(__file__), '..', '..', 'assets', 'audio', 'pirat-songs')
         try:
             if not os.path.exists(songs_folder):
                 await self.bot.send_message(message.chat.id, "Папка с песнями не найдена")

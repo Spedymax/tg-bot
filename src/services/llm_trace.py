@@ -12,6 +12,7 @@ hashes (`opaque_id`).
 from __future__ import annotations
 
 import asyncio
+from services.ai_budget import check_route
 import contextvars
 import hashlib
 import json
@@ -210,6 +211,7 @@ async def call(kind: str, provider: str, model: str, fn, chat_id: int | None = N
     attempt = trace.start_attempt(provider, model)
     started = time.monotonic()
     try:
+        check_route(provider, kind)
         result = await fn()
         attempt.ok = True
         _record(attempt, result)
@@ -234,6 +236,7 @@ def call_sync(kind: str, provider: str, model: str, fn, chat_id: int | None = No
     attempt = trace.start_attempt(provider, model)
     started = time.monotonic()
     try:
+        check_route(provider, kind)
         result = fn()
         attempt.ok = True
         _record(attempt, result)

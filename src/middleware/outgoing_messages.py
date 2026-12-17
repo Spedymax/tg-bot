@@ -46,6 +46,7 @@ AUTHORS = (
     ("handlers.health_alert_handlers", "Бот"),
     ("handlers.prompt_handlers", "Бот"),
     ("handlers.miniapp_handlers", "Казино"),
+    ("handlers.jarvis_sprint", "Архив чата"),
     ("handlers.moltbot_handlers", "Jarvis"),
 )
 DEFAULT_AUTHOR = "Jarvis"
@@ -107,7 +108,9 @@ class OutgoingMessageLogger(BaseRequestMiddleware):
         message_id = getattr(result, "message_id", None)
         if chat is None or message_id is None or chat.type not in ("group", "supergroup"):
             return
-        text = _text_of(method)
+        # No duplicate of a consented quote or its answer options in AI history.
+        text = ("[Опрос] Кто это написал?" if author == "Архив чата" and isinstance(method, SendPoll)
+                else _text_of(method))
         if not text:
             return
         edit = isinstance(method, _EDIT)

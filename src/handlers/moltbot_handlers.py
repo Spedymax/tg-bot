@@ -20,6 +20,9 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from config.settings import Settings
+from services.ai_budget import AIBudgetService, BudgetBlocked, enabled, check_route, key_guard
+from services.social_decision import SocialDecisionService
+from handlers.jarvis_sprint import JarvisSprint
 from services.circuit_breaker import ollama_breaker, together_breaker, openrouter_breaker
 from services.context_builder import ContextBuilder, ContextSnapshot, PERSONA_POST_PROMPT, ThreadLine, anchored_window, format_clock
 from services import llm_trace
@@ -251,6 +254,7 @@ class MoltbotHandlers:
     def __init__(self, bot: Bot, db_manager):
         self.bot = bot
         self.db = db_manager
+        self.sprint = JarvisSprint(db_manager)
         self.router = Router()
         self._bot_username = None  # lazily cached
         self._history_reset_time: dict[int, datetime] = {}  # chat_id → reset timestamp
@@ -794,6 +798,7 @@ class MoltbotHandlers:
         the standard non-streaming response shape so callers stay unchanged.
         3 attempts total with 1.5s/3s backoff. Returns
         {"choices": [{"message": {"content": <full text>}}]} or raises last error."""
+        check_route("together")
         url = "https://api.together.xyz/v1/chat/completions"
         headers = {"Authorization": f"Bearer {Settings.TOGETHER_API_KEY}"}
         payload = {**payload, "stream": True}
@@ -906,6 +911,8 @@ class MoltbotHandlers:
             )
             openrouter_breaker.record_success()
             return self._clean_persona_reply(text)
+        except BudgetBlocked:
+            raise
         except Exception as e:
             openrouter_breaker.record_failure()
             logger.warning(f"MoltBot: OpenRouter simple call failed: {e}")
@@ -923,6 +930,8 @@ class MoltbotHandlers:
             try:
                 reply = await self._traced_attempt("openrouter", Settings.OPENROUTER_MODEL,
                                                    lambda: self._call_openrouter_simple(prompt, chat_id))
+            except BudgetBlocked:
+                raise
             except Exception as e:
                 logger.info(f"MoltBot: OpenRouter (simple) failed ({e}), falling back to Gemini")
             if not reply:
@@ -996,6 +1005,7 @@ class MoltbotHandlers:
         prompt = self._get_context_builder().flatten(snapshot)
 
         async def generate():
+            check_route("gemini")
             response = await asyncio.to_thread(self._gemini_model.generate_content, prompt)
             return response.text
 
@@ -1016,9 +1026,13 @@ class MoltbotHandlers:
 
     async def _send_proactive_message(self, chat_id: int):
         """Build context and send a proactive (unprompted) message to the chat."""
+        if not await AIBudgetService(self.db).allow_background():
+            return
         try:
             history = await self._get_recent_group_messages(chat_id, limit=50)
 
+            if enabled("SOCIAL_GATE") and any(SocialDecisionService.quiet(t) for t in history[-5:]):
+                return
             context_prefix = ""
             if history:
                 history_block = "\n".join(history)
@@ -1204,6 +1218,8 @@ class MoltbotHandlers:
                         {"model": MEMORY_EXTRACTOR_MODEL, "max_tokens": max(max_tokens, 1500), "temperature": temperature,
                          "reasoning": {"effort": "low"}, "messages": messages}, timeout=120))
                     text = self._clean_persona_reply(data["choices"][0]["message"].get("content") or "")
+                except BudgetBlocked:
+                    raise
                 except Exception as e:
                     logger.warning(f"MoltBot: {kind} via OpenRouter failed: {e}")
             if not text and getattr(self, "_gemini_model", None):
@@ -1794,7 +1810,7 @@ class MoltbotHandlers:
                 if delay:
                     await asyncio.sleep(delay)
                 try:
-                    r = await client.post(url, headers=headers, json=payload, timeout=timeout)
+                    r = await key_guard.post(client, url, headers=headers, json=payload, timeout=timeout)
                     if r.status_code in (429, 502, 503, 504):
                         last_exc = httpx.HTTPStatusError(
                             f"OpenRouter {r.status_code}", request=r.request, response=r
@@ -1867,6 +1883,8 @@ class MoltbotHandlers:
                 ))
             openrouter_breaker.record_success()
             return self._clean_persona_reply(text)
+        except BudgetBlocked:
+            raise
         except Exception as e:
             openrouter_breaker.record_failure()
             logger.warning(f"MoltBot: OpenRouter call failed: {e}")
@@ -1879,6 +1897,8 @@ class MoltbotHandlers:
         OpenRouter outage or empty balance) → Together.ai. Same ContextSnapshot on every route."""
         try:
             return await self._call_openrouter(sender_name, user_text, chat_context, history, chat_id)
+        except BudgetBlocked:
+            raise
         except Exception as e:
             logger.info(f"MoltBot: OpenRouter failed ({e}), falling back to Gemini")
         try:
@@ -1956,6 +1976,7 @@ class MoltbotHandlers:
 
     async def _brave_request(self, query: str, count: int) -> str:
         """One Brave API call. Raises httpx.HTTPStatusError on a bad status."""
+        check_route("brave")
         async with httpx.AsyncClient() as client:
             r = await client.get(
                 "https://api.search.brave.com/res/v1/web/search",
@@ -2451,9 +2472,15 @@ class MoltbotHandlers:
         skip = self._reaction_gate(chat_id, text, now)
         if skip or not Settings.OPENROUTER_API_KEY:
             return
+        if enabled("SOCIAL_GATE") and SocialDecisionService.quiet(text):
+            return
+        if not await AIBudgetService(self.db).allow_background():
+            return
 
         recent = self._last_used_emoji.get(chat_id, [])
         history = await self._get_recent_group_messages(chat_id, limit=6, exclude_message_id=message.message_id)
+        if enabled("SOCIAL_GATE") and any(SocialDecisionService.quiet(t) for t in history[-5:]):
+            return
         prompt = self._REACTION_PROMPT.format(
             history="\n".join(history[-5:]) or "(пусто)",
             sender=self._resolve_sender_name(message.from_user), text=text[:600],
@@ -2849,6 +2876,8 @@ class MoltbotHandlers:
                     )
                 else:
                     await message.reply("🤐 AI отказался отвечать на это сообщение")
+            except BudgetBlocked:
+                await message.reply("AI на паузе из-за ограничения расходов. Игровые команды доступны.")
             except _AIConnectionError:
                 await message.reply("⚠️ Не могу подключиться к AI, попробуй позже")
             except Exception as e:
@@ -3490,6 +3519,8 @@ class MoltbotHandlers:
                     )
                 else:
                     await message.reply("🤐 AI отказался отвечать на это сообщение")
+            except BudgetBlocked:
+                await message.reply("AI на паузе из-за ограничения расходов. Игровые команды доступны.")
             except _AIConnectionError:
                 await message.reply("⚠️ Не могу подключиться к AI, попробуй позже")
             except Exception as e:
@@ -3512,7 +3543,13 @@ class MoltbotHandlers:
             await self._store_user_message(message)
             self._maybe_update_summary(message.chat.id)
             self._maybe_extract_memory(message.chat.id)
-            # Text interjections stay off; a fitting emoji is the low-noise alternative.
+            if enabled("FLASHBACKS"):
+                try:
+                    if await self.sprint.flashback(message):
+                        return
+                except Exception:
+                    logger.exception("Skipped flashback")
+                    return
             asyncio.create_task(self._maybe_react(message))
 
         @router.message(StateFilter(None), F.photo, F.func(lambda m: (
@@ -3571,6 +3608,8 @@ class MoltbotHandlers:
                     self._photo_context[sent.message_id] = message.photo[-1].file_id
                 else:
                     await message.reply("🤐 AI отказался отвечать на это сообщение")
+            except BudgetBlocked:
+                await message.reply("AI на паузе из-за ограничения расходов. Игровые команды доступны.")
             except _AIConnectionError:
                 await message.reply("⚠️ Не могу подключиться к AI, попробуй позже")
             except Exception as e:
@@ -3632,6 +3671,8 @@ class MoltbotHandlers:
                     )
                 else:
                     await message.reply("🤐 AI отказался отвечать на это сообщение")
+            except BudgetBlocked:
+                await message.reply("AI на паузе из-за ограничения расходов. Игровые команды доступны.")
             except _AIConnectionError:
                 await message.reply("⚠️ Не могу подключиться к AI, попробуй позже")
             except Exception as e:
