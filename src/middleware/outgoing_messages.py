@@ -46,6 +46,7 @@ AUTHORS = (
     ("handlers.health_alert_handlers", "Бот"),
     ("handlers.prompt_handlers", "Бот"),
     ("handlers.miniapp_handlers", "Казино"),
+    ("handlers.life_handlers", "Дневник Джарвиса"),
     ("handlers.jarvis_sprint", "Архив чата"),
     ("handlers.moltbot_handlers", "Jarvis"),
 )
@@ -108,6 +109,8 @@ class OutgoingMessageLogger(BaseRequestMiddleware):
         message_id = getattr(result, "message_id", None)
         if chat is None or message_id is None or chat.type not in ("group", "supergroup"):
             return
+        if author == "Дневник Джарвиса":
+            return  # Keep fictional pages out of shared AI memory.
         # No duplicate of a consented quote or its answer options in AI history.
         text = _text_of(method)
         if author == "Архив чата":

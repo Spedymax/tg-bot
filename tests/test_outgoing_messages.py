@@ -135,3 +135,12 @@ async def test_archive_hides_titles_and_endings():
         await _module("handlers.jarvis_sprint")(OutgoingMessageLogger(db), method, _resp())
         await _drain()
         assert db.execute_query.call_args.args[1][1] == expected
+
+
+@pytest.mark.asyncio
+async def test_fiction_not_recorded():
+    from aiogram.methods import SendMessage
+    db = AsyncMock()
+    await _module("handlers.life_handlers")(OutgoingMessageLogger(db), SendMessage(chat_id=1, text="Сон"), _resp())
+    await _drain()
+    db.execute_query.assert_not_called()

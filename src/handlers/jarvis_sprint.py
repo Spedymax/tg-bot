@@ -18,7 +18,7 @@ from services.social_decision import SocialDecisionService as Social
 from services.jarvis_personality import mode as personality_mode
 
 log = logging.getLogger(__name__)
-FLAGS = ("CALLBACKS", "DIRECTOR", "HUMOR", "LORE", "WHO", "FLASHBACKS", "SOCIAL_GATE", "BUDGET_GUARD", "KEY_GUARD", "ALLOW_GEMINI_MEDIA")
+FLAGS = ("LIFE", "CALLBACKS", "DIRECTOR", "HUMOR", "LORE", "WHO", "FLASHBACKS", "SOCIAL_GATE", "BUDGET_GUARD", "KEY_GUARD", "ALLOW_GEMINI_MEDIA")
 
 # Store references, never a second copy of the message. An edited DB row loses consent.
 SCHEMA = """CREATE TABLE IF NOT EXISTS jarvis_quotes (

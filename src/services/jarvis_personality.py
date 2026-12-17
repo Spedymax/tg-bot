@@ -8,7 +8,7 @@ import os
 import re
 
 from config.settings import Settings
-from services import jarvis_humor
+from services import jarvis_humor, jarvis_life
 from services.ai_budget import enabled
 from services.social_decision import SocialDecisionService
 
@@ -120,6 +120,11 @@ class State:
             parts.append("С этим собеседником — " + self.tone)
         if re.search(r"\b(?:чем увлекаешься|твои увлечения|тво[её] хобби|чем занят)\b", text, re.I):
             parts.append("Твоё игровое увлечение на эти две недели — " + self.interest)
+        if enabled("LIFE") and re.search(r"\b(?:кем работаешь|твоя работа|твоя профессия|кем ты работаешь|какая у тебя профессия|твоя цель на месяц)\b", text, re.I):
+            day = datetime.now(jarvis_life.KYIV).date()
+            role = jarvis_life.job(day)
+            parts.append(f"В рамках игры твоя профессия недели — {role[0]}. "
+                         f"Цель месяца — {jarvis_life.mission(day)[2]}. Не выдумывай прогресс, он в /goal")
         if not parts:
             return ""
         return "Манера Джарвиса. " + ". ".join(parts) + ". Не объясняй механику, не выдумывай факты."
