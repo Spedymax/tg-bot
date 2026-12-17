@@ -3,6 +3,7 @@ import logging
 import os
 import random
 from zoneinfo import ZoneInfo
+from datetime import datetime
 
 import httpx
 import google.generativeai as genai
@@ -314,6 +315,8 @@ COMMON_VOICE_RULES = (
 
 
 class DailyProphecyHandlers:
+    autonomy = None
+
     def __init__(self, bot, db_manager):
         self.bot = bot
         self.db = db_manager
@@ -703,6 +706,8 @@ class DailyProphecyHandlers:
     async def post_daily_prophecy(self, chat_id: int):
         await self._ensure_table()
         try:
+            if self.autonomy and await self.autonomy.ready(chat_id, datetime.now(ZoneInfo("Europe/Kyiv"))) is None:
+                return
             roster = await self._get_roster(chat_id)
             if not roster:
                 logger.info("DailyProphecy: empty roster, skipping")
@@ -740,6 +745,8 @@ class DailyProphecyHandlers:
                 logger.error("DailyProphecy: could not parse any prophecy, skipping post")
                 return
 
+            if self.autonomy and not await self.autonomy.permit(chat_id, "prophecy"):
+                return
             await self.bot.send_message(
                 chat_id, self._build_message(scene, prophecies), parse_mode='HTML', disable_notification=True,
             )

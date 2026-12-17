@@ -25,6 +25,7 @@ KYIV = ZoneInfo("Europe/Kyiv")
 
 # Base damage per source (before multipliers). Keep the event alive across several days.
 DAMAGE = {
+    'jarvis_case': 5,    # one solved group mystery per Kyiv day
     'trivia': 5,         # correct trivia answer
     'wordle': 8,         # wordle win (+2 per unused attempt added by caller)
     'pisunchik': 3,      # /pisunchik use
@@ -375,11 +376,13 @@ class BossService:
         return 2 if ev.get('rage') or (weak and weak > _now()) else 1
 
     async def deal_damage(self, player_id: int, player_name: str, source: str,
-                          amount: Optional[int] = None) -> Optional[dict]:
-        """Apply damage from `source`. Safe to call from anywhere: returns None
-        when no event is running, never raises."""
+                          amount: Optional[int] = None, *, chat_id=None, transaction_query=None) -> Optional[dict]:
+        """Return None outside raids. Propagate DB errors inside a caller transaction."""
         try:
-            await self.ensure_tables()
+            if transaction_query is None:
+                await self.ensure_tables()
+            if source == "jarvis_case" and (transaction_query is None or chat_id is None):
+                return None
             base = DAMAGE.get(source, 0) if amount is None else int(amount)
             if base <= 0:
                 return None
@@ -387,13 +390,15 @@ class BossService:
             # mutate the active row in one SQL statement so two hits cannot both read
             # the same HP and overwrite each other. Phase transitions and their queued
             # scenes are part of that same mutation, which also prevents duplicates.
-            rows = await self._query(
+            scope = " AND chat_id = %s " if chat_id is not None else ""
+            scope_args = (chat_id,) if chat_id is not None else ()
+            rows = await (transaction_query or self._query)(
                 "WITH target AS ("
                 "  SELECT id, hp AS old_hp, max_hp, phase AS old_phase, "
                 "    CASE WHEN rage OR weak_until > NOW() THEN 2 ELSE 1 END AS multiplier, "
                 "    started_at <= NOW() - %s * INTERVAL '1 day' AS rage_available "
                 "  FROM boss_events WHERE status = 'active' AND hp > 0 AND ends_at > NOW() "
-                "  ORDER BY id DESC LIMIT 1 FOR UPDATE"
+                f"{scope} ORDER BY id DESC LIMIT 1 FOR UPDATE"
                 "), calc AS ("
                 "  SELECT *, GREATEST(0, old_hp - %s * multiplier) AS new_hp FROM target"
                 "), phased AS ("
@@ -428,7 +433,7 @@ class BossService:
                 "  SELECT id, %s, %s, %s, applied_damage FROM updated RETURNING id"
                 ") SELECT id, hp, max_hp, old_hp, old_phase, phase, multiplier, applied_damage, rage_hp_bonus, "
                 "  (SELECT COUNT(*) FROM logged) FROM updated",
-                (RAGE_UNLOCK_OFFSET_DAYS, base,
+                (RAGE_UNLOCK_OFFSET_DAYS, *scope_args, base,
                  RAGE_HP_RATIO, RAGE_HP_RATIO, RAGE_HP_BONUS_RATIO,
                  RAGE_HP_RATIO, HIJACK_HP_RATIO,
                  RAGE_HP_RATIO, HIJACK_HP_RATIO, HIJACK_HOURS,
@@ -458,6 +463,8 @@ class BossService:
             logger.info(f"Boss: {player_name} ({player_id}) dealt {dmg} via {source}, hp {old_hp}→{new_hp}")
             return result
         except Exception as e:
+            if transaction_query is not None:
+                raise
             logger.error(f"Boss: deal_damage failed: {e}", exc_info=True)
             return None
 

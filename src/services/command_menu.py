@@ -72,7 +72,7 @@ GAMES = {
     "my_stocks": "Мой портфель",
     "buy_stocks": "Купить акции",
     "sell_stocks": "Продать акции",
-    "casino_app": "Открыть казино в Mini App",
+    "casino_app": "Открыть казино в личке с ботом",
     "casino_status": "Статус казино",
     "correct_answers": "Правильные ответы викторины",
     "furrypics": "Случайная картинка",

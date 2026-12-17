@@ -17,13 +17,18 @@ log = logging.getLogger(__name__)
 
 
 class LifeHandlers:
-    def __init__(self, db, director=None):
+    def __init__(self, db, director=None, boss=None, bot_id=None):
+        self.autonomy = None
         self.director = director
         self.sql = db.execute_query_strict
         self.router = Router()
         self.router.message.register(self.show, StateFilter(None), Command("diary", "dream", "goal", "job", "case"))
         self.router.callback_query.register(self.guess, F.data.startswith("jcase:"))
         self.player = Player(self.sql) if enabled("PLAYER") else None
+        self.economy = None
+        if self.player and (enabled("ECONOMY") or enabled("RAIDS")):
+            from services.jarvis_economy import Economy
+            self.economy = Economy(db, boss, bot_id)
         if self.player:
             self.router.message.register(self.show, StateFilter(None),
                                          Command("jarvis_player", "jarvis_wallet", "jarvis_pet"))
@@ -32,6 +37,8 @@ class LifeHandlers:
     async def setup(self):
         if self.player:
             await self.player.setup()
+            if self.economy:
+                await self.economy.setup()
 
     async def care(self, call):
         today = datetime.now(life.KYIV).date()
@@ -66,6 +73,10 @@ class LifeHandlers:
                     label = "Согреть яйцо" if state.xp < PETS.xp_thresholds["egg_to_baby"] else "Тренировать"
                     button = InlineKeyboardButton(text=f"{label} · −1 жетон · +10 XP", callback_data=f"jcare:{today}")
                     markup = InlineKeyboardMarkup(inline_keyboard=[[button]])
+        if self.economy and cmd == "/jarvis_wallet":
+            text += "\n\n" + await self.economy.history(chat)
+        elif self.economy and cmd == "/jarvis_player":
+            text += "\n\n" + await self.economy.summary(chat)
         return await m.answer(text, reply_markup=markup, parse_mode=None, protect_content=True)
 
     async def guess(self, call):
@@ -80,7 +91,9 @@ class LifeHandlers:
         text = case.verdict(guess)
         if self.player and guess == case.answer and not call.from_user.is_bot:
             try:
-                if await self.player.earn(call.message.chat.id, today):
+                if self.economy:
+                    text += "\n" + await self.economy.solve(call.message.chat.id, today)
+                elif await self.player.earn(call.message.chat.id, today):
                     text += "\n+1 жетон Джарвису! /jarvis_pet"
                 else:
                     text += "\nЖетон за сегодня уже получен."
@@ -92,11 +105,18 @@ class LifeHandlers:
     async def investigation(self, m):
         if self.director and not await self.director.allow(m.chat.id):
             return await m.answer("Сначала закончим текущую игру.")
-        case = case_for(datetime.now(life.KYIV).date())
+        day = datetime.now(life.KYIV).date()
+        if self.autonomy:
+            await self.autonomy.remember(m.chat.id, "case", day)
+        return await m.answer(**self.case_payload(day))
+
+    @staticmethod
+    def case_payload(day):
+        case = case_for(day)
         buttons = [[InlineKeyboardButton(text=name, callback_data=f"jcase:{case.day}:{i}")]
                    for i, name in enumerate(case.names)]
-        return await m.answer(case.render(), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-                              protect_content=True, parse_mode=None)
+        return dict(text=case.render(), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+                    protect_content=True, parse_mode=None)
 
     async def show(self, m):
         if (not enabled("LIFE") or m.chat.id != social.group()
@@ -124,4 +144,6 @@ class LifeHandlers:
             role = life.job(state.today)
             text = (f"💼 Игровая профессия недели — {role[0]}. {role[1]}\n"
                     "/diary — вчерашняя запись · /dream — сон недели · /goal — цель месяца")
+        if self.autonomy and (cmd != "/diary" or parts[1:] in ([], ["1"])):
+            await self.autonomy.remember(m.chat.id, cmd[1:], state.today)
         return await m.answer(text, parse_mode=None, protect_content=True)

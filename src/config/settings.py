@@ -105,6 +105,7 @@ class Settings:
     ADMIN_TELEGRAM_ID = int(os.getenv('ADMIN_TELEGRAM_ID') or '0')
 
     # Wordle mini-app
+    CASINO_WEB_APP_URL = os.getenv('CASINO_WEB_APP_URL', 'https://casino.spedymax.org/miniapp/slots')
     WORDLE_WEB_APP_URL = os.getenv('WORDLE_WEB_APP_URL', 'https://casino.spedymax.org/miniapp/wordle')
     DUNGEON_WEB_APP_URL = os.getenv('DUNGEON_WEB_APP_URL', 'https://casino.spedymax.org/miniapp/dungeon')
     # web_app inline buttons are only allowed in private chats (Telegram API restriction,

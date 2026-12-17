@@ -1038,6 +1038,8 @@ class MoltbotHandlers:
 
     async def _send_proactive_message(self, chat_id: int):
         """Build context and send a proactive (unprompted) message to the chat."""
+        if enabled("AUTONOMY"):
+            return  # Only the coordinated scheduler may initiate a conversation.
         if not await AIBudgetService(self.db).allow_background():
             return
         try:
@@ -2327,6 +2329,8 @@ class MoltbotHandlers:
 
     async def _maybe_reply_probabilistic(self, message) -> bool:
         """Two-stage probabilistic reply: activity gate → Qwen filter → Claude response."""
+        if enabled("AUTONOMY"):
+            return False
         chat_id = message.chat.id
         user_text = message.text or ""
         now = datetime.now(timezone.utc)

@@ -18,7 +18,7 @@ from services.social_decision import SocialDecisionService as Social
 from services.jarvis_personality import mode as personality_mode
 
 log = logging.getLogger(__name__)
-FLAGS = ("LIFE", "PLAYER", "CALLBACKS", "DIRECTOR", "HUMOR", "LORE", "WHO", "FLASHBACKS", "SOCIAL_GATE", "BUDGET_GUARD", "KEY_GUARD", "ALLOW_GEMINI_MEDIA")
+FLAGS = ("AUTONOMY", "ECONOMY", "RAIDS", "LIFE", "PLAYER", "CALLBACKS", "DIRECTOR", "HUMOR", "LORE", "WHO", "FLASHBACKS", "SOCIAL_GATE", "BUDGET_GUARD", "KEY_GUARD", "ALLOW_GEMINI_MEDIA")
 
 # Store references, never a second copy of the message. An edited DB row loses consent.
 SCHEMA = """CREATE TABLE IF NOT EXISTS jarvis_quotes (
@@ -100,6 +100,7 @@ def quiz(rows):
 class JarvisSprint:
     def __init__(self, db):
         self.sql = db.execute_query_strict
+        self.autonomy = None
         self.director = None
         self.budget = AIBudgetService(db)
         self.router = Router()
@@ -154,6 +155,10 @@ class JarvisSprint:
             return await m.answer("Основная группа · персона за 30 дней\n" +
                                   (models or "Нет трассировок") + "\n" + flags)
         if m.text.startswith("/features"):
+            if self.autonomy:
+                flags += "\n" + await self.autonomy.usage()
+            elif enabled("AUTONOMY"):
+                flags += "\nФоновая жизнь не запущена. Проверь LIFE, DIRECTOR и группу."
             return await m.answer(flags)
         try:
             report = await self.budget.report()
@@ -300,7 +305,11 @@ class JarvisSprint:
             return False
         if self.director and not await self.director.allow(m.chat.id, reserve=False):
             return False
-        if not await self.sql(CLAIM, (m.chat.id, "flash", 86400)):
+        cooldown = (CLAIM, (m.chat.id, "flash", 86400))
+        if self.autonomy:
+            if not await self.autonomy.permit(m.chat.id, "flash", cooldown=cooldown):
+                return False
+        elif not await self.sql(*cooldown):
             return False
         claimed = await self.sql(
             "UPDATE jarvis_quotes SET last_flash=now() WHERE chat_id=%s AND message_id=%s "

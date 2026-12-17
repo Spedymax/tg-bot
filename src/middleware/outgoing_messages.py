@@ -46,6 +46,7 @@ AUTHORS = (
     ("handlers.health_alert_handlers", "Бот"),
     ("handlers.prompt_handlers", "Бот"),
     ("handlers.miniapp_handlers", "Казино"),
+    ("services.jarvis_autonomy", "Дневник Джарвиса"),
     ("handlers.life_handlers", "Дневник Джарвиса"),
     ("handlers.jarvis_sprint", "Архив чата"),
     ("handlers.moltbot_handlers", "Jarvis"),

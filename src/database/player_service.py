@@ -178,13 +178,13 @@ class PlayerService:
                     if exists:
                         update_query = """
                             UPDATE pisunchik_data SET
-                                player_name = %s, pisunchik_size = %s, coins = %s,
+                                player_name = %s, pisunchik_size = %s,
+                                coins = %s + (COALESCE(miniapp_total_winnings, 0) - %s)::bigint,
                                 items = %s, characteristics = %s, player_stocks = %s,
                                 statuetki = %s, chat_id = %s, correct_answers = %s,
                                 nnn_checkins = %s, last_used = %s, last_vor = %s,
                                 last_prezervativ = %s, last_joke = %s, casino_last_used = %s,
                                 casino_usage_count = %s, ballzzz_number = %s, notified = %s,
-                                miniapp_daily_spins = %s, miniapp_last_spin_date = %s, miniapp_total_winnings = %s,
                                 pet = %s, pet_titles = %s, pet_active_title = %s, pet_revives_used = %s,
                                 pet_revives_reset_date = %s, trivia_streak = %s, last_trivia_date = %s,
                                 pet_hunger = %s, pet_happiness = %s,
@@ -196,17 +196,18 @@ class PlayerService:
                                 wordle_streak = %s, wordle_max_streak = %s, wordle_wins = %s,
                                 wordle_played = %s, wordle_last_played_date = %s
                             WHERE player_id = %s
+                            RETURNING coins, miniapp_daily_spins, miniapp_last_spin_date, miniapp_total_winnings
                         """
-                        await conn.execute(update_query, (
+                        # A slot win can commit after this player was read. Preserve the
+                        # difference and refresh the snapshot for a subsequent save.
+                        updated = await conn.execute(update_query, (
                             player.player_name, player.pisunchik_size, player.coins,
+                            getattr(player, "miniapp_total_winnings", 0) or 0,
                             player.items, player.characteristics, player.player_stocks,
                             player.statuetki, player.chat_id, player.correct_answers,
                             player.nnn_checkins, player.last_used, player.last_vor,
                             player.last_prezervativ, player.last_joke, player.casino_last_used,
                             player.casino_usage_count, player.ballzzz_number, player.notified,
-                            getattr(player, 'miniapp_daily_spins', 0),
-                            getattr(player, 'miniapp_last_spin_date', datetime.min.replace(tzinfo=timezone.utc)),
-                            getattr(player, 'miniapp_total_winnings', 0.0),
                             json.dumps(getattr(player, 'pet', None)) if getattr(player, 'pet', None) else None,
                             json.dumps(getattr(player, 'pet_titles', [])),
                             getattr(player, 'pet_active_title', None),
@@ -232,6 +233,7 @@ class PlayerService:
                             getattr(player, 'wordle_last_played_date', None),
                             player.player_id
                         ))
+                        snapshot = await updated.fetchone()
                     else:
                         insert_query = """
                             INSERT INTO pisunchik_data (
@@ -283,6 +285,9 @@ class PlayerService:
                             getattr(player, 'wordle_last_played_date', None),
                         ))
 
+                if exists and snapshot:
+                    player.coins, player.miniapp_daily_spins, player.miniapp_last_spin_date, total = snapshot
+                    player.miniapp_total_winnings = float(total or 0)
                 await self._cache_player(player)
                 return True
 

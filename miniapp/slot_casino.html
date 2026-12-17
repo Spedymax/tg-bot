@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <title>🎰 Слот-машина Казино</title>
     <style>
         *{margin:0;padding:0;box-sizing:border-box}
@@ -122,20 +123,20 @@
 </head>
 <body>
     <audio id="bgMusic" loop>
-        <source src="miniapp/audio/casino_ambient.mp3" type="audio/mpeg">
-        <source src="miniapp/audio/casino_ambient.ogg" type="audio/ogg">
+        <source src="/miniapp/audio/casino_ambient.mp3" type="audio/mpeg">
+        <source src="/miniapp/audio/casino_ambient.ogg" type="audio/ogg">
     </audio>
     <audio id="spinSound">
-        <source src="miniapp/audio/slot_spin.mp3" type="audio/mpeg">
-        <source src="miniapp/audio/slot_spin.ogg" type="audio/ogg">
+        <source src="/miniapp/audio/slot_spin.mp3" type="audio/mpeg">
+        <source src="/miniapp/audio/slot_spin.ogg" type="audio/ogg">
     </audio>
     <audio id="winSound">
-        <source src="miniapp/audio/win.mp3" type="audio/mpeg">
-        <source src="miniapp/audio/win.ogg" type="audio/ogg">
+        <source src="/miniapp/audio/win.mp3" type="audio/mpeg">
+        <source src="/miniapp/audio/win.ogg" type="audio/ogg">
     </audio>
     <audio id="jackpotSound">
-        <source src="miniapp/audio/jackpot.mp3" type="audio/mpeg">
-        <source src="miniapp/audio/jackpot.ogg" type="audio/ogg">
+        <source src="/miniapp/audio/jackpot.mp3" type="audio/mpeg">
+        <source src="/miniapp/audio/jackpot.ogg" type="audio/ogg">
     </audio>
     <div class="audio-controls">
         <button class="audio-btn" id="musicToggle" onclick="toggleMusic()" title="Включить/выключить музыку">🎵</button>
@@ -147,6 +148,7 @@
         <h1>🎰 Слот-машина</h1>
         <p class="subtitle">Три в ряд для выигрыша!</p>
         <div class="info-panel">
+            <div class="info-item"><span>Баланс</span><span class="coins" id="coins">…</span></div>
             <div class="info-item">
                 <span>🎯 Спинов осталось:</span>
                 <span class="spins-left" id="spins-left">6</span>
@@ -154,7 +156,7 @@
         </div>
         <div class="slot-machine" id="slot-machine">
             <div class="slot-machine-header">
-                <img src="miniapp/dog.jpg" alt="Lucky Dog" class="dog-image" id="dog-image" onerror="this.classList.add('error')">
+                <img src="/miniapp/dog.jpg" alt="Lucky Dog" class="dog-image" id="dog-image" onerror="this.classList.add('error')">
             </div>
             <div class="payline-indicator" id="payline"></div>
             <div class="reels-container">
@@ -236,7 +238,15 @@
         let currentCoins = 0;
         let spinsLeft = 6;
         let isSpinning = false;
-        let playerId = null;
+        let account = null;
+        const initData = window.Telegram?.WebApp?.initData || "";
+        async function casinoRequest(path, fields = {}) {
+            const response = await fetch(apiBaseUrl + "/api/" + path, {
+                method: "POST", headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({init_data: initData, ...fields})
+            });
+            return response.json();
+        }
         let apiBaseUrl = window.location.origin + '/miniapp';
         let musicEnabled = true;
         let soundsEnabled = true;
@@ -294,58 +304,30 @@
         function pauseBackgroundMusic(){if(audioElements.bgMusic&&!audioElements.bgMusic.paused){audioElements.bgMusic.pause()}}
         function resumeBackgroundMusic(){if(musicEnabled&&audioElements.bgMusic&&audioElements.bgMusic.paused){audioElements.bgMusic.play().catch(()=>{})}}
         const symbols=['🍒','💎','🍋','🔔','⭐','🍉','💰'];
-        async function chooseProfile() {
-            const response = await fetch(`${apiBaseUrl}/api/players`);
-            const data = await response.json();
-            if (!data.success) throw new Error(data.error || 'Failed to load players');
-
-            const container = document.getElementById('profiles');
-            container.innerHTML = '';
-
-            data.data.forEach(player => {
-                const card = document.createElement('div');
-                card.className = 'profile-card';
-                card.innerHTML = `
-                    <div class="profile-avatar">
-                        <img src="miniapp/pfp/${player.id}.jpg" alt="${player.name}" />
-                    </div>
-                    <div class="profile-name">${player.name}</div>
-                    <div class="profile-coins">${player.coins}💰</div>
-                `;
-                card.onclick = () => {
-                    playerId = player.id;
-                    container.style.display = 'none';
-                    document.getElementById('casino-container').style.display = 'block';
-                    initializePlayer();
-                };
-                container.appendChild(card);
-            });
-        }
-
-
         async function initializePlayer(){
+            const container = document.getElementById("profiles");
             try {
-                const response = await fetch(`${apiBaseUrl}/api/player/${playerId}`);
-                const data = await response.json();
-                if (data.success) {
-                    currentCoins = data.data.coins;
-                    spinsLeft = data.data.spins_left;
-                    updateDisplay();
-                    markStepComplete('player');
-                } else {
-                    throw new Error(data.error || 'Failed to load player data');
-                }
-            } catch (e) {
-                currentCoins = 100;
-                spinsLeft = 6;
+                const data = await casinoRequest("slots/me");
+                if (!data.success) throw new Error(data.error);
+                account = data.data;
+                currentCoins = account.coins;
+                spinsLeft = account.spins_left;
                 updateDisplay();
-                markStepComplete('player');
+                container.style.display = "none";
+                document.getElementById("casino-container").style.display = "block";
+                markStepComplete("player");
+            } catch (e) {
+                account = null;
+                hideLoadingScreen();
+                document.getElementById("casino-container").style.display = "none";
+                container.style.display = "block";
+                container.textContent = e.message || "Не удалось загрузить баланс. Открой казино в Telegram.";
             }
         }
 
-        function updateDisplay(){document.getElementById('spins-left').textContent=spinsLeft;const spinBtn=document.getElementById('spin-btn');if(spinsLeft<=0){spinBtn.disabled=true;spinBtn.textContent='🚫 НЕТ СПИНОВ'}else{spinBtn.disabled=false;spinBtn.textContent='🎲 КРУТИТЬ СЛОТЫ'}}
+        function updateDisplay(){document.getElementById('coins').textContent=currentCoins+' BTC';document.getElementById('spins-left').textContent=spinsLeft;const spinBtn=document.getElementById('spin-btn');if(spinsLeft<=0){spinBtn.disabled=true;spinBtn.textContent='🚫 НЕТ СПИНОВ'}else{spinBtn.disabled=false;spinBtn.textContent='🎲 КРУТИТЬ СЛОТЫ'}}
         async function spinSlots(){
-            if(isSpinning||spinsLeft<=0||!playerId)return;
+            if(isSpinning||spinsLeft<=0||!account)return;
             isSpinning=true;
             const spinBtn=document.getElementById('spin-btn');
             const loading=document.getElementById('loading');
@@ -359,9 +341,9 @@
             payline.classList.add('active');
             pauseBackgroundMusic();
             try{
-                const response=await fetch(`${apiBaseUrl}/api/spin`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({player_id:playerId})});
-                const spinData=await response.json();
+                const spinData = await casinoRequest("spin", {day: account.day, used: account.daily_spins});
                 if(spinData.success){
+                    account = spinData.data;
                     const slotResult=generateSlotResult(spinData.data.prize);
                     playSound('spinSound');
                     animateReels(slotResult,()=>{
@@ -408,7 +390,7 @@
                 payline.classList.remove('active');
                 document.getElementById('result').textContent=`❌ Ошибка: ${error.message}`;
                 isSpinning=false;
-                spinBtn.disabled=false;
+                await initializePlayer();
                 setTimeout(()=>{resumeBackgroundMusic()},500);
             }
         }
@@ -458,7 +440,7 @@
         function sendToTelegramBot(data){if(window.Telegram&&window.Telegram.WebApp)window.Telegram.WebApp.sendData(JSON.stringify(data))}
         document.addEventListener('DOMContentLoaded',function(){
             setTimeout(()=>{Object.keys(loadingSteps).forEach(step=>{if(!loadingSteps[step])markStepComplete(step)})},10000);
-            chooseProfile();
+            initializePlayer();
             initAudio();
             setTimeout(()=>{markStepComplete('preload')},1000);
             if(window.Telegram&&window.Telegram.WebApp){window.Telegram.WebApp.ready();window.Telegram.WebApp.expand()}

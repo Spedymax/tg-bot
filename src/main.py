@@ -159,11 +159,32 @@ async def _main():
     dp.include_router(PersonalityHandlers(moltbot_h.personality).router)
     await moltbot_h.sprint.setup()
     dp.include_router(moltbot_h.sprint.router)
+    autonomy = None
     if enabled("LIFE"):
         from handlers.life_handlers import LifeHandlers
-        life_h = LifeHandlers(db_manager, moltbot_h.sprint.director)
+        life_h = LifeHandlers(db_manager, moltbot_h.sprint.director, boss_h.svc, me.id)
         await life_h.setup()
         dp.include_router(life_h.router)
+        if enabled("AUTONOMY"):
+            from handlers.jarvis_sprint import emoji_only
+            from services.jarvis_autonomy import Autonomy
+            from services.jarvis_personality import group
+            chat = Settings.CHAT_IDS["main"]
+            try:
+                suitable_group = not (await bot.get_chat(chat)).is_forum
+            except Exception:
+                logger.warning("Cannot verify chat for autonomy, skipping background life", exc_info=True)
+                suitable_group = False
+            if life_h.director and group() == quote_chat() == chat and suitable_group:
+                def busy(chat_id):
+                    return (emoji_only(chat_id) or chat_id in moltbot_h._active_danetka
+                            or (boss_h.svc.riddle_active and boss_h.svc.event_chat_id == chat_id))
+
+                autonomy = Autonomy(bot, life_h, chat, busy)
+                await autonomy.setup()
+                life_h.autonomy = daily_prophecy_h.autonomy = moltbot_h.sprint.autonomy = autonomy
+            else:
+                logger.warning("Jarvis autonomy needs DIRECTOR and a shared non-forum main group")
     dp.include_router(moltbot_h.router)
     # wordle_h BEFORE game_h/admin_h: its CommandStart(deep_link=True) handler must see
     # "/start wordle" before their unconditional Command('start') handlers swallow it.
@@ -196,6 +217,9 @@ async def _main():
     moltbot_h.start_weekly_analytics_scheduler(Settings.CHAT_IDS['main'])
     weekly_highlight_h.start_scheduler(Settings.CHAT_IDS['main'])
     daily_prophecy_h.start_scheduler(Settings.CHAT_IDS['main'])
+    if autonomy:
+        daily_prophecy_h._scheduler.add_job(autonomy.tick, 'interval', minutes=10,
+                                             id='jarvis-life', coalesce=True, max_instances=1)
     wordle_h.start_scheduler(Settings.CHAT_IDS['main'])
     # Populate the synchronous riddle/persona flags before polling starts; otherwise
     # the first 30 seconds after a restart could miss a valid riddle answer.

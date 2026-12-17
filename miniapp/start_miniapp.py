@@ -27,12 +27,10 @@ def main():
         logger.info("- Network: http://0.0.0.0:5000")
         logger.info("")
         logger.info("Available endpoints:")
-        logger.info("- GET  /           - Main casino page")
-        logger.info("- GET  /casino     - Alternative casino page")
-        logger.info("- GET  /api/player/<id> - Get player data")
-        logger.info("- POST /api/spin   - Spin the wheel")
-        logger.info("- POST /api/save_progress - Save player progress")
-        logger.info("- GET  /health     - Health check")
+        logger.info("- GET  /miniapp/slots - Casino page")
+        logger.info("- POST /miniapp/api/slots/me - Telegram account and remaining spins")
+        logger.info("- POST /miniapp/api/spin - Spin the wheel")
+        logger.info("- GET  /miniapp/health - Health check")
         logger.info("")
         logger.info("Press Ctrl+C to stop the server")
         
@@ -40,7 +38,7 @@ def main():
         app.run(
             host='0.0.0.0',
             port=5000,
-            debug=True,
+            debug=False,
             use_reloader=False
         )
         
