@@ -164,3 +164,18 @@ async def test_callback_by_title(dispatch, monkeypatch):
     assert row[3] not in result.text
     assert sql.await_args_list[-2].args == (CLAIM, (PILOT, "flash", 86400))
     h._maybe_react.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_onthisday_only_replies_to_same_chat_original(dispatch):
+    feed, sql, h = dispatch
+    sql.return_value = [(11, 1, "fingerprint")]
+    assert not await feed(incoming(50, 2, "/onthisday", Settings.CHAT_IDS["main"]))
+    sql.assert_not_awaited()
+    sent = await feed(incoming(51, 2, "/onthisday"))
+    assert len(sent) == 1 and isinstance(sent[0], SendMessage)
+    assert sent[0].chat_id == PILOT and sent[0].protect_content
+    assert sent[0].reply_parameters.message_id == 11
+    assert sent[0].reply_parameters.allow_sending_without_reply is False
+    assert "fingerprint" not in sent[0].text
+    h._maybe_react.assert_not_called()

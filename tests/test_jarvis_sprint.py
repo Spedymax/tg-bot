@@ -311,3 +311,135 @@ async def test_flashback_respects_quote_author_pause(monkeypatch):
     assert not await h.flashback(m)
     assert h.sql.await_args.args[1] == (m.chat.id, ROWS[0][1])
     m.answer.assert_not_awaited()
+
+
+def test_onthisday_calendar():
+    from services.quote_games import anniversary, anniversary_params
+    # In Kyiv the next day has already begun, and the previous year was a leap year.
+    day = anniversary(datetime(2025, 2, 28, 22, tzinfo=timezone.utc))
+    assert day.isoformat() == "2024-03-01"
+    assert anniversary(datetime(2024, 2, 29, 10, tzinfo=timezone.utc)) is None
+    day = anniversary(datetime(2025, 3, 31, 10, tzinfo=timezone.utc))
+    _, start, end, _ = anniversary_params(-1, day)
+    assert (start, end) == (datetime(2024, 3, 30, 22), datetime(2024, 3, 31, 21))
+
+
+@pytest.mark.asyncio
+async def test_onthisday_fences(monkeypatch):
+    from services.command_menu import menu
+    chat = Settings.CHAT_IDS["main"]
+    monkeypatch.setenv("JARVIS_QUOTE_CHAT_ID", str(chat))
+    m = message("/onthisday")
+    h = JarvisSprint(AsyncMock())
+    await h.onthisday(m)
+    assert "onthisday" not in {i.command for i in menu(chat, chat)}
+    monkeypatch.setenv("JARVIS_FLASHBACKS", "1")
+    assert "onthisday" in {i.command for i in menu(chat, chat)}
+    assert "onthisday" not in {i.command for i in menu(chat, private=True)}
+    assert "onthisday" not in {i.command for i in menu(chat, chat-1)}
+    original = m.chat
+    for m.chat in (SimpleNamespace(id=chat-1, type="group"), SimpleNamespace(id=chat, type="private"),
+                   SimpleNamespace(id=chat, type="supergroup", is_forum=True)):
+        await h.onthisday(m)
+    m.chat = original
+    m.answer.assert_not_awaited()
+    monkeypatch.setattr(jarvis_sprint, "emoji_only", lambda _: True)
+    await h.onthisday(m)
+    h.sql.assert_not_called()
+    m.answer.assert_awaited_once_with("🤐⏳")
+
+
+@pytest.mark.asyncio
+async def test_onthisday_pause_revocation_and_deleted_original(monkeypatch):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendMessage
+    monkeypatch.setenv("JARVIS_FLASHBACKS", "1")
+    monkeypatch.setenv("JARVIS_PERSONALITY", "inject")
+    chat = Settings.CHAT_IDS["main"]
+    for key in ("JARVIS_QUOTE_CHAT_ID", "JARVIS_PERSONALITY_CHAT_ID"):
+        monkeypatch.setenv(key, str(chat))
+    h = JarvisSprint(AsyncMock())
+    h.autonomy = AsyncMock()
+    m = message("/onthisday")
+    rows = [(10, 1, "abc")]
+    h.sql.side_effect = [rows, [(1,)], rows, [], [], rows, [], rows]
+    await h.onthisday(m)
+    await h.onthisday(m)
+    assert all("reply_parameters" not in call.kwargs for call in m.answer.await_args_list)
+    m.answer.side_effect = [TelegramBadRequest(method=SendMessage(chat_id=chat, text="x"),
+                                               message="message to be replied not found"), None]
+    await h.onthisday(m)
+    params = m.answer.await_args_list[-2].kwargs["reply_parameters"]
+    assert params.message_id == 10 and params.allow_sending_without_reply is False
+    assert "недоступны" in m.answer.await_args.args[0]
+    h.autonomy.permit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_onthisday_postgres(local_db, monkeypatch):
+    from services import quote_games
+    monkeypatch.setenv("JARVIS_FLASHBACKS", "1")
+    monkeypatch.setenv("JARVIS_PERSONALITY", "off")
+    chat = Settings.CHAT_IDS["main"]
+    monkeypatch.setenv("JARVIS_QUOTE_CHAT_ID", str(chat))
+    sql = local_db.execute_query_strict
+    await sql("""CREATE TABLE messages(chat_id bigint,message_id bigint,user_id bigint,
+               message_text text,timestamp timestamp,name text,PRIMARY KEY(chat_id,message_id))""")
+    h = JarvisSprint(local_db)
+    await h.setup()
+    await h.setup()
+    m = message("/onthisday")
+    m.date = datetime(2026, 12, 18, 12, tzinfo=timezone.utc)
+    src = message(ROWS[0][3])
+    src.date = datetime(2025, 12, 17, 22, tzinfo=timezone.utc)
+    q = message("/quote", reply_to_message=None)
+    q.date, q.reply_to_message = m.date, src
+    for cid, mid, stamp in [(chat-1, 40, "2025-12-17 22:00"), (chat, 41, "2025-12-18 22:00"),
+                            (chat, 42, "2025-12-17 21:59"), (chat, 43, "2025-12-17 22:00")]:
+        await sql("INSERT INTO messages VALUES (%s,%s,1,%s,%s)", (cid, mid, src.text, stamp))
+        if mid != 43:
+            await sql(jarvis_sprint.ADD, (cid, mid, 1, src.text))
+    await h.onthisday(m)
+    assert "/quote" in m.answer.await_args.args[0]
+    src.message_id = 43
+    await h.quote(q)
+    await h.onthisday(m)
+    assert m.answer.await_args.kwargs["reply_parameters"].message_id == 43
+    assert src.text not in m.answer.await_args.args[0]
+    await sql("UPDATE messages SET message_text='changed' WHERE message_id=43")
+    await h.quote(q)
+    assert "Не нашёл" in q.answer.await_args.args[0]
+    await h.onthisday(m)
+    assert "reply_parameters" not in m.answer.await_args.kwargs
+    src.message_id = 44
+    await h.quote(q)
+    assert "/onthisday" in q.answer.await_args.args[0]
+    assert not await sql("SELECT * FROM messages WHERE message_id=44")
+    assert all(r[0] != 44 for r in await sql(jarvis_sprint.POOL, (chat, 0, 0)))
+    await h.onthisday(m)
+    assert m.answer.await_args.kwargs["reply_parameters"].message_id == 44
+    await h.revoke_edit(src)
+    params = quote_games.anniversary_params(chat, quote_games.anniversary(m.date))
+    assert not await sql(quote_games.ON_THIS_DAY, params)
+    await h.quote(q)
+    q.text = "/unquote"
+    await h.quote(q)
+    assert not await sql(quote_games.ON_THIS_DAY, params)
+
+
+@pytest.mark.asyncio
+async def test_origin_recognises_missing_reply_but_not_unrelated_error(monkeypatch):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendMessage
+    monkeypatch.setenv("JARVIS_LORE", "1")
+    monkeypatch.setenv("JARVIS_QUOTE_CHAT_ID", str(Settings.CHAT_IDS["main"]))
+    h = JarvisSprint(AsyncMock())
+    h.sql.return_value = [(11, "Название")]
+    m = message("/origin 11")
+    method = SendMessage(chat_id=m.chat.id, text="x")
+    m.answer.side_effect = [TelegramBadRequest(method=method, message="message to be replied not found"),
+                            None, TelegramBadRequest(method=method, message="chat not found")]
+    await h.archive(m)
+    assert m.answer.await_args.args[0] == "Оригинал недоступен."
+    with pytest.raises(TelegramBadRequest):
+        await h.archive(m)

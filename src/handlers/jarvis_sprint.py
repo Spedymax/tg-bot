@@ -58,6 +58,12 @@ POOL = POOL_QUERY.format(extra="")
 LEGENDS = POOL_QUERY.format(extra=",q.legend")
 
 
+def missing_original(exc):
+    error = str(exc).lower()
+    return ("reply" in error or "replied" in error) and (
+        "not found" in error or "invalid" in error or "deleted" in error or "not available" in error)
+
+
 def emoji_only(chat_id):
     service = get_vow_service()
     vow = service.active(chat_id) if service else None
@@ -123,6 +129,7 @@ class JarvisSprint:
         if enabled("LORE"):
             self.router.message.register(self.archive, StateFilter(None),
                                          Command("finish", "legend", "lore", "origin", "define", "dict", "iceberg"))
+        self.router.message.register(self.onthisday, StateFilter(None), Command("onthisday"))
         self.router.message.register(self.who, StateFilter(None), Command("who"))
         if enabled("WHO") or enabled("FLASHBACKS") or enabled("LORE"):
             self.router.edited_message.register(self.revoke_edit)
@@ -140,6 +147,8 @@ class JarvisSprint:
         if enabled("WHO") or enabled("FLASHBACKS") or enabled("LORE"):
             await self.sql(SCHEMA)
             await self.sql(ROTATION)
+            if enabled("FLASHBACKS"):
+                await self.sql(quote_games.ANNIVERSARY_SCHEMA)
             if not enabled("DIRECTOR"):
                 await self.sql(COOLDOWNS)
             if enabled("LORE"):
@@ -312,8 +321,50 @@ class JarvisSprint:
                 or src.has_protected_content):
             return await m.answer("Ответь /quote на свою обычную фразу (12–125 знаков) для игр и флешбэков.")
         added = await self.sql(ADD, (m.chat.id, src.message_id, m.from_user.id, src.text))
+        if not added and enabled("FLASHBACKS"):
+            day = src.date.astimezone(quote_games.KYIV).date()
+            if day.year == m.date.astimezone(quote_games.KYIV).year - 1:
+                archived = await self.sql(quote_games.ARCHIVE_ONLY, (
+                    m.chat.id, src.message_id, m.from_user.id, src.text, day, m.chat.id, src.message_id))
+                if archived:
+                    return await m.answer("Сохранил ссылку только для /onthisday. "
+                                          "Убрать — /unquote ответом на оригинал.")
         await m.answer("В игре и флешбэках! Убрать — /unquote ответом на оригинал."
                        if added else "Не нашёл исходную фразу в истории.")
+
+    async def onthisday(self, m):
+        if not enabled("FLASHBACKS") or not eligible(m):
+            return
+        chat = m.chat.id
+        if emoji_only(chat):
+            return await m.answer("🤐⏳")
+        day = quote_games.anniversary(m.date)
+        if day is None:
+            return await m.answer("Год назад 29 февраля не было. У календаря выходной 🗓")
+        params = quote_games.anniversary_params(chat, day)
+        rows = await self.sql(quote_games.ON_THIS_DAY, params)
+        unavailable = False
+        for row in rows:
+            mid, uid, _ = row
+            if jarvis_personality.active(chat) and personality_mode() == "inject":
+                if await self.sql(jarvis_personality.PAUSE, (chat, uid)):
+                    continue
+            # Recheck the permission and fingerprint after any intervening awaits.
+            if row not in await self.sql(quote_games.ON_THIS_DAY, params):
+                continue
+            try:
+                return await m.answer(
+                    f"📼 {day:%d.%m.%Y} · Ровно год назад. Кто помнит, чем это закончилось?",
+                    reply_parameters=ReplyParameters(message_id=mid, allow_sending_without_reply=False),
+                    protect_content=True)
+            except TelegramBadRequest as exc:
+                if not missing_original(exc):
+                    raise
+                unavailable = True
+        if unavailable:
+            return await m.answer("За этот день остались ссылки, но оригиналы в Telegram недоступны.")
+        await m.answer(f"За {day:%d.%m.%Y} нет доступных цитат. Найди свою фразу за тот день "
+                       "и ответь на неё /quote, затем повтори /onthisday.")
 
     async def who(self, m):
         if not enabled("WHO") or not eligible(m):
@@ -380,7 +431,7 @@ class JarvisSprint:
                 return await m.answer("Вот тот самый момент 👆", reply_parameters=ReplyParameters(
                     message_id=mid, allow_sending_without_reply=False))
             except TelegramBadRequest as exc:
-                if "reply" not in str(exc).lower():
+                if not missing_original(exc):
                     raise
         await m.answer("Оригинал недоступен.")
 

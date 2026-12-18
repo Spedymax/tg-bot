@@ -166,7 +166,9 @@ def menu(archive, chat=None, *, private=False, admin=False, prompt_admin=False):
         # Consent can be withdrawn after the pilot moves or games are disabled.
         items["unquote"] = "Убрать свою цитату · все свои с подтверждением"
     if chat is not None and chat == archive and any(enabled(k) for k in ("WHO", "FLASHBACKS", "LORE")):
-        items["quote"] = "Разрешить свою фразу для игр · ответом"
+        items["quote"] = "Разрешить свою фразу для игр и архива · ответом"
+        if enabled("FLASHBACKS"):
+            items["onthisday"] = "В этот день год назад · оригинал из чата"
         if enabled("WHO"):
             items["who"] = "Кто написал эту цитату?"
         if enabled("LORE"):

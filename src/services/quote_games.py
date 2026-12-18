@@ -1,6 +1,45 @@
 """Games use approved messages only. The legend title is a separate opt-in."""
 import random
 import re
+from datetime import datetime, time, timedelta, timezone
+
+from services.jarvis_life import KYIV
+
+# Telegram can supply an old original in a reply even when the bot was absent.
+# Keep just a reference, never replay historical messages into AI memory.
+# A namespaced fingerprint cannot join regular games even after a history import.
+ANNIVERSARY_SCHEMA = """ALTER TABLE jarvis_quotes
+    ADD COLUMN IF NOT EXISTS archive_date date"""
+ARCHIVE_ONLY = """INSERT INTO jarvis_quotes(chat_id,message_id,user_id,fingerprint,archive_date)
+    SELECT %s,%s,%s,'archive:' || md5(%s),%s WHERE NOT EXISTS (
+        SELECT 1 FROM messages WHERE chat_id=%s AND message_id=%s)
+    ON CONFLICT(chat_id,message_id) DO UPDATE SET
+        fingerprint=excluded.fingerprint, archive_date=excluded.archive_date
+    WHERE jarvis_quotes.user_id=excluded.user_id AND jarvis_quotes.archive_date IS NOT NULL
+    RETURNING message_id"""
+ON_THIS_DAY = """SELECT q.message_id,q.user_id,q.fingerprint
+    FROM jarvis_quotes q LEFT JOIN messages m USING(chat_id,message_id)
+    WHERE q.chat_id=%s AND (
+      (q.archive_date IS NULL AND m.user_id=q.user_id AND md5(m.message_text)=q.fingerprint
+       AND m.timestamp >= %s AND m.timestamp < %s)
+      OR (q.archive_date=%s AND m.message_id IS NULL))
+    ORDER BY q.message_id DESC LIMIT 20"""
+
+
+def anniversary(date):
+    today = date.astimezone(KYIV).date()
+    if (today.month, today.day) == (2, 29):
+        return None
+    return today.replace(year=today.year - 1)
+
+
+def anniversary_params(chat, day):
+    # messages.timestamp is a UTC timestamp without time zone in production.
+    def midnight(d):
+        local = datetime.combine(d, time.min, tzinfo=KYIV)
+        return local.astimezone(timezone.utc).replace(tzinfo=None)
+    return chat, midnight(day), midnight(day + timedelta(days=1)), day
+
 
 TITLE = "ALTER TABLE jarvis_quotes ADD COLUMN IF NOT EXISTS legend text"
 NAME = """UPDATE jarvis_quotes q SET legend=%s FROM messages m
