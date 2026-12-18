@@ -139,7 +139,10 @@ LIFE = {
 def menu(archive, chat=None, *, private=False, admin=False):
     items = {"start": PUBLIC["start"]}
     if private or (chat is not None and chat == social.group()):
+        from services import jarvis_style
         items["jarvis_me"] = "Настройки общения с Джарвисом · on, off, reset"
+        if jarvis_style.active(social.group()):
+            items["jarvis_me"] += " · style — словарь чата"
     if chat is not None and chat == social.group() and enabled("LIFE"):
         items.update(LIFE)
         if enabled("PLAYER"):
@@ -150,7 +153,7 @@ def menu(archive, chat=None, *, private=False, admin=False):
             })
     if chat is not None and chat == archive and any(enabled(k) for k in ("WHO", "FLASHBACKS", "LORE")):
         items["quote"] = "Разрешить свою фразу для игр · ответом"
-        items["unquote"] = "Убрать цитату ответом · без ответа убрать ВСЕ свои"
+        items["unquote"] = "Убрать свою цитату · все свои с подтверждением"
         if enabled("WHO"):
             items["who"] = "Кто написал эту цитату?"
         if enabled("LORE"):

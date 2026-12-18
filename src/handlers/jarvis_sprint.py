@@ -1,15 +1,18 @@
 """Opt-in quote pool shared by /who and rare, same-chat flashbacks."""
+from asyncio import sleep, to_thread
 import html
 import logging
 import os
 import random
+import secrets
+from time import monotonic
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from services import quote_games, jarvis_humor, jarvis_personality
+from services import quote_games, jarvis_humor, jarvis_personality, jarvis_timing, jarvis_style, jarvis_voice
 from aiogram.filters import Command, StateFilter
 from aiogram.methods import SendPoll
-from aiogram.types import ReplyParameters
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 
 from config.settings import Settings
 from services.vow_service import get_vow_service, EMOJI_ONLY
@@ -24,6 +27,12 @@ FLAGS = ("AUTONOMY", "ECONOMY", "RAIDS", "LIFE", "PLAYER", "CALLBACKS", "DIRECTO
 SCHEMA = """CREATE TABLE IF NOT EXISTS jarvis_quotes (
     chat_id bigint NOT NULL, message_id bigint NOT NULL, user_id bigint NOT NULL,
     fingerprint text NOT NULL, PRIMARY KEY(chat_id, message_id))"""
+# Bind confirmation to the exact set shown, including edits and re-approvals.
+QUOTE_SET = """SELECT count(*), md5(string_agg(message_id::text || ':' || xmin::text,
+    ',' ORDER BY message_id)) FROM jarvis_quotes WHERE chat_id=%s AND user_id=%s"""
+REMOVE_SET = f"""WITH snapshot(n,digest) AS ({QUOTE_SET})
+    DELETE FROM jarvis_quotes WHERE chat_id=%s AND user_id=%s
+    AND (SELECT digest FROM snapshot)=%s RETURNING message_id"""
 ROTATION = """ALTER TABLE jarvis_quotes
     ADD COLUMN IF NOT EXISTS last_quiz timestamptz,
     ADD COLUMN IF NOT EXISTS last_flash timestamptz"""
@@ -105,6 +114,8 @@ class JarvisSprint:
         self.budget = AIBudgetService(db)
         self.router = Router()
         self.router.message.register(self.admin, Command("humor", "budget", "features", "jarvis_debug"))
+        self.withdrawals = {}
+        self.router.callback_query.register(self.withdraw, F.data.startswith("junq:"))
         self.router.message.register(self.quote, Command("quote", "unquote"))
         if enabled("LORE"):
             self.router.message.register(self.archive, StateFilter(None),
@@ -137,12 +148,29 @@ class JarvisSprint:
             return
         flags = "\n".join(f"{key} — {'вкл' if enabled(key) else 'выкл'}" for key in FLAGS)
         flags += f"\nPERSONALITY — {personality_mode()}"
+        flags += f"\nVOICE — {jarvis_voice.mode(jarvis_personality.group())}"
         if m.text.startswith("/humor"):
             chat = jarvis_personality.group()
             if not enabled("HUMOR") or not jarvis_personality.active(chat):
                 return await m.answer("Анализ юмора выключен.")
             result = await jarvis_humor.read(self.sql, chat)
-            return await m.answer(result.report())
+            report = result.report()
+            if jarvis_style.active(chat):
+                try:
+                    context = await self.sql(jarvis_humor.CONTEXT, (chat,))
+                    report += "\n" + jarvis_humor.context_report(context)
+                except Exception:
+                    log.warning("Humor context unavailable")
+                    report += "\nНаблюдения за продолжениями временно недоступны."
+            if jarvis_voice.mode(chat) != "off":
+                try:
+                    rows = await self.sql(jarvis_voice.WINDOW, (chat,))
+                    counts = await to_thread(jarvis_voice.adoption, rows)
+                    report += "\n" + jarvis_voice.report(counts)
+                except Exception:
+                    log.warning("Voice adoption unavailable")
+                    report += "\nСравнение выражений временно недоступно."
+            return await m.answer(report)
         if m.text.startswith("/jarvis_debug"):
             rows = await self.sql(
                 """SELECT final_model, COUNT(*), ROUND(SUM(cost_usd)::numeric, 4)
@@ -175,6 +203,48 @@ class JarvisSprint:
             key += "\nGemini для медиа оплачивается отдельно от OpenRouter."
         await m.answer(report.render() + "\n" + key + "\n" + flags)
 
+    async def confirm_withdrawal(self, m):
+        key = (m.chat.id, m.from_user.id)
+        count, digest = (await self.sql(QUOTE_SET, key))[0]
+        if not count:
+            return await m.answer("У тебя нет разрешённых цитат в этом чате.")
+        now = monotonic()
+        self.withdrawals = {k: v for k, v in self.withdrawals.items() if v[0] > now}
+        token = secrets.token_hex(10)
+        self.withdrawals[key] = (now + 300, token, digest)
+        buttons = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Убрать все мои", callback_data="junq:yes:" + token),
+            InlineKeyboardButton(text="Отмена", callback_data="junq:no:" + token),
+        ]])
+        await m.answer(f"Твоих цитат в этом чате — {count}. Убрать их вместе с легендами "
+                       "и определениями из будущих игр и флешбэков? История чата останется. "
+                       "Кнопки действуют 5 минут.", reply_markup=buttons)
+
+    async def withdraw(self, callback):
+        parts = callback.data.split(":")
+        if (not callback.message or len(parts) != 3 or parts[1] not in ("yes", "no")):
+            return await callback.answer("Запрос недоступен.")
+        key = (callback.message.chat.id, callback.from_user.id)
+        pending = self.withdrawals.get(key)
+        if not pending or pending[1] != parts[2] or pending[0] <= monotonic():
+            return await callback.answer("Это чужой или устаревший запрос. Используй /unquote.")
+        # Consume before the first await so concurrent button clicks can't race.
+        del self.withdrawals[key]
+        text = "Отменено. Все цитаты сохранены."
+        if parts[1] == "yes":
+            try:
+                removed = await self.sql(REMOVE_SET, key + key + (pending[2],))
+            except Exception:
+                log.warning("Quote withdrawal result unknown", exc_info=True)
+                return await callback.answer("Не удалось проверить результат. Повтори /unquote.", show_alert=True)
+            text = (f"Убрано из будущих игр и флешбэков — {len(removed)}." if removed else
+                    "Список изменился. Ничего не удалено. Проверь /unquote ещё раз.")
+        await callback.answer(text, show_alert=True)
+        try:
+            await callback.message.edit_text(text)
+        except TelegramBadRequest:
+            log.info("Withdrawal prompt is no longer editable")
+
     async def quote(self, m):
         if not m.from_user or m.from_user.is_bot or m.sender_chat or m.chat.type not in ("group", "supergroup"):
             return
@@ -185,13 +255,14 @@ class JarvisSprint:
                 tables = await self.sql("SELECT to_regclass('jarvis_quotes')")
                 if not tables or not tables[0][0]:
                     return
-            if src and (not src.from_user or src.from_user.id != m.from_user.id):
+            if not src:
+                return await self.confirm_withdrawal(m)
+            if not src.from_user or src.from_user.id != m.from_user.id:
                 return await m.answer("Убрать можно только свои цитаты.")
             removed = await self.sql(
                 """DELETE FROM jarvis_quotes WHERE chat_id=%s AND user_id=%s
-                   AND (%s::bigint IS NULL OR message_id=%s) RETURNING message_id""",
-                (m.chat.id, m.from_user.id, src.message_id if src else None,
-                 src.message_id if src else None))
+                   AND message_id=%s RETURNING message_id""",
+                (m.chat.id, m.from_user.id, src.message_id))
             return await m.answer(f"Убрано из будущих игр и флешбэков: {len(removed)}.")
         if not eligible(m) or not (enabled("WHO") or enabled("FLASHBACKS") or enabled("LORE")):
             return
@@ -288,14 +359,14 @@ class JarvisSprint:
                             protect_content=True, **correct)
 
     async def flashback(self, m):
-        if not enabled("FLASHBACKS") or not eligible(m) or m.reply_to_message or Social.quiet(m.text):
+        if not enabled("FLASHBACKS") or not eligible(m) or m.reply_to_message or jarvis_timing.hold_reason([m.text]):
             return False
         if emoji_only(m.chat.id):
             return False
         recent = await self.sql(
             "SELECT message_text FROM messages WHERE chat_id=%s ORDER BY timestamp DESC LIMIT 5",
             (m.chat.id,))
-        if any(Social.quiet(row[0]) for row in recent):
+        if recent and jarvis_timing.hold_reason([row[0] for row in recent]):
             return False
         callbacks = enabled("LORE") and enabled("CALLBACKS")
         rows = await self.sql(LEGENDS if callbacks else POOL, (m.chat.id, 7, 7))
@@ -305,15 +376,27 @@ class JarvisSprint:
             return False
         if self.director and not await self.director.allow(m.chat.id, reserve=False):
             return False
+        # Wait only for a matching flashback, never for a direct request.
+        await sleep(jarvis_timing.FLASH_WAIT)
+        if emoji_only(m.chat.id):
+            return False
+        if jarvis_personality.active(m.chat.id) and personality_mode() == "inject":
+            if await self.sql(jarvis_personality.PAUSE, (m.chat.id, target[1])):
+                return False
         cooldown = (CLAIM, (m.chat.id, "flash", 86400))
         if self.autonomy:
-            if not await self.autonomy.permit(m.chat.id, "flash", cooldown=cooldown):
+            if not await self.autonomy.permit(m.chat.id, "flash", cooldown=cooldown, trigger=m.message_id):
                 return False
-        elif not await self.sql(*cooldown):
-            return False
+        else:
+            if not await jarvis_timing.still_current(self.sql, m.chat.id, m.message_id):
+                return False
+            if not await self.sql(*cooldown):
+                return False
         claimed = await self.sql(
             "UPDATE jarvis_quotes SET last_flash=now() WHERE chat_id=%s AND message_id=%s "
-            "AND fingerprint=md5(%s) RETURNING message_id", (m.chat.id, target[0], target[3]))
+            "AND fingerprint=md5(%s) AND (SELECT message_id FROM messages WHERE chat_id=%s "
+            "ORDER BY timestamp DESC,id DESC LIMIT 1)=%s RETURNING message_id",
+            (m.chat.id, target[0], target[3], m.chat.id, m.message_id))
         if not claimed:
             return False
         line = random.choice((

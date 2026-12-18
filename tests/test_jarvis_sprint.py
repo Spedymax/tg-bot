@@ -94,9 +94,11 @@ async def test_recall_original_and_cooldown(monkeypatch):
     monkeypatch.setenv('JARVIS_FLASHBACKS', 'true')
     h = JarvisSprint(AsyncMock())
     m = message('Ну что, открываем клуб любителей картошки?')
-    h.sql.side_effect = [[('ахаха',)], ROWS, [(1,)], [(40,)], [], ROWS, []]
+    monkeypatch.setattr(jarvis_sprint, 'sleep', AsyncMock())
+    latest = [(m.message_id, m.text)]
+    h.sql.side_effect = [[(m.text,)], ROWS, latest, [(1,)], [(40,)], [], ROWS, latest, []]
     assert await h.flashback(m)
-    assert h.sql.await_args_list[2].args == (CLAIM, (m.chat.id, 'flash', 86400))
+    assert h.sql.await_args_list[3].args == (CLAIM, (m.chat.id, 'flash', 86400))
     reply = m.answer.call_args.kwargs['reply_parameters']
     assert reply.message_id == 40 and not reply.allow_sending_without_reply
     assert not await h.flashback(m)
@@ -222,3 +224,90 @@ async def test_withdrawal_while_selecting_skips_poll(monkeypatch):
     m = message('/who')
     await h.who(m)
     m.answer_poll.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_flashback_waits_and_skips_stale_trigger(monkeypatch):
+    monkeypatch.setenv('JARVIS_FLASHBACKS', '1')
+    wait = AsyncMock()
+    monkeypatch.setattr(jarvis_sprint, 'sleep', wait)
+    h = JarvisSprint(AsyncMock())
+    m = message(ROWS[0][3])
+    h.sql.side_effect = [[(m.text,)], ROWS, [(51, 'дописываю'), (50, m.text)]]
+    assert not await h.flashback(m)
+    wait.assert_awaited_once_with(8)
+    m.answer.assert_not_awaited()
+    assert h.sql.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_reaction_drops_when_chat_moves_during_generation(monkeypatch):
+    from handlers import moltbot_handlers as molt
+    h = object.__new__(MoltbotHandlers)
+    h.db = AsyncMock()
+    h.bot = AsyncMock()
+    h.db.execute_query_strict.return_value = [(51, 'без рофлов'), (50, 'ну погнали')]
+    h._reaction_gate = lambda *_: None
+    h._get_recent_group_messages = AsyncMock(return_value=['ну давай'])
+    h._traced_attempt = AsyncMock(return_value={'choices': [{'message': {'content': '😂'}}]})
+    h._parse_reaction_decision = lambda *_: '😂'
+    monkeypatch.setattr(Settings, 'OPENROUTER_API_KEY', 'test')
+    monkeypatch.setenv('JARVIS_SOCIAL_GATE', '1')
+    monkeypatch.setattr(molt.llm_trace, 'persist_in_background', lambda *_: None)
+    monkeypatch.setattr(AIBudgetService, 'allow_background', AsyncMock(return_value=True))
+    await h._maybe_react(message('ну погнали'))
+    h._traced_attempt.assert_awaited_once()
+    h.db.execute_query_strict.assert_awaited_once()
+    h.bot.set_message_reaction.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_withdraw_buttons_scope_cancel_confirm_and_expire(monkeypatch):
+    monkeypatch.setenv('JARVIS_WHO', '1')
+    clock = [50]
+    monkeypatch.setattr(jarvis_sprint, 'monotonic', lambda: clock[0])
+    h = JarvisSprint(AsyncMock())
+    h.sql.return_value = [(2, "snapshot")]
+    m = message("/unquote")
+    m.edit_text = AsyncMock()
+
+    async def request():
+        await h.quote(m)
+        buttons = m.answer.await_args.kwargs["reply_markup"].inline_keyboard[0]
+        return [SimpleNamespace(message=m, from_user=m.from_user, data=b.callback_data,
+                                answer=AsyncMock()) for b in buttons]
+
+    yes, no = await request()
+    yes.from_user = SimpleNamespace(id=2)
+    await h.withdraw(yes)
+    await h.withdraw(no)
+    assert "Отменено" in m.edit_text.await_args.args[0]
+    yes.from_user = m.from_user
+    await h.withdraw(yes)
+    expired, _ = await request()
+    clock[0] += 301
+    await h.withdraw(expired)
+    old, _ = await request()
+    current, _ = await request()
+    await h.withdraw(old)
+    assert all(c.args[0] == jarvis_sprint.QUOTE_SET for c in h.sql.await_args_list)
+    h.sql.return_value = [(1,), (2,)]
+    await h.withdraw(current)
+    await h.withdraw(current)
+    assert h.sql.await_count == 5
+    key = (m.chat.id, m.from_user.id)
+    assert h.sql.await_args.args == (jarvis_sprint.REMOVE_SET, key + key + ("snapshot",))
+
+
+@pytest.mark.asyncio
+async def test_flashback_respects_quote_author_pause(monkeypatch):
+    monkeypatch.setenv('JARVIS_FLASHBACKS', '1')
+    monkeypatch.setenv('JARVIS_PERSONALITY', 'inject')
+    monkeypatch.setattr(jarvis_sprint, 'sleep', AsyncMock())
+    h = JarvisSprint(AsyncMock())
+    m = message(ROWS[0][3], uid=2)
+    monkeypatch.setenv('JARVIS_PERSONALITY_CHAT_ID', str(m.chat.id))
+    h.sql.side_effect = [[(m.text,)], ROWS, [(1,)]]
+    assert not await h.flashback(m)
+    assert h.sql.await_args.args[1] == (m.chat.id, ROWS[0][1])
+    m.answer.assert_not_awaited()

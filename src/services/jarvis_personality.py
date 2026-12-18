@@ -8,7 +8,7 @@ import os
 import re
 
 from config.settings import Settings
-from services import jarvis_humor, jarvis_life
+from services import jarvis_humor, jarvis_life, jarvis_style, jarvis_callbacks
 from services.ai_budget import enabled
 from services.social_decision import SocialDecisionService
 
@@ -38,10 +38,20 @@ WRITE = """INSERT INTO jarvis_social_events
     ON CONFLICT(chat_id,actor,target,channel) DO UPDATE SET
       signal=excluded.signal,at_time=excluded.at_time
     WHERE excluded.at_time >= jarvis_social_events.at_time
-      AND excluded.signal IS DISTINCT FROM jarvis_social_events.signal"""
-RECENT = """SELECT actor,target,source_row,owner_id,signal,at_time
+      AND (jarvis_social_events.signal <> 'stop' OR excluded.signal='stop'
+           OR excluded.at_time >= jarvis_social_events.at_time + interval '24 hours')
+      AND (excluded.signal IS DISTINCT FROM jarvis_social_events.signal OR excluded.signal='stop')"""
+RECENT = """(SELECT actor,target,source_row,owner_id,signal,at_time
     FROM jarvis_social_events WHERE chat_id=%s AND at_time>now()-interval '30 days'
-    AND signal <> 'neutral' ORDER BY at_time DESC LIMIT 600"""
+    AND signal <> 'neutral' ORDER BY at_time DESC LIMIT 600)
+    UNION
+    (SELECT DISTINCT ON (actor) actor,target,source_row,owner_id,signal,at_time
+     FROM jarvis_social_events WHERE chat_id=%s AND owner_id=0 AND signal='stop'
+       AND at_time>now()-interval '24 hours' ORDER BY actor,at_time DESC)"""
+PAUSE = """SELECT 1 FROM jarvis_social_events
+    WHERE chat_id=%s AND owner_id=0 AND signal='stop' AND at_time>now()-interval '24 hours'
+    HAVING bool_or(actor=%s) OR count(DISTINCT actor)
+        FILTER (WHERE at_time>now()-interval '4 hours')>=2"""
 PREF = """INSERT INTO jarvis_social_prefs VALUES (%s,%s,%s)
           ON CONFLICT(chat_id,user_id) DO UPDATE SET disabled=excluded.disabled"""
 PURGE = """DELETE FROM jarvis_social_events WHERE chat_id=%s AND (actor=%s OR owner_id=%s)"""
@@ -50,11 +60,13 @@ STOP = re.compile(
     r"(?:^|[,.!?:]\s*)(?:ну |да |всё |все )?(?:хватит|стоп|завязывай)\b"
     r"(?=\s*(?:$|[,.!?]|уже|про |с |шут|это|эту|тролл))"
     r"|\b(?:отстань|заткнись|не шути|не смешно|не тащи|не подкалывай)\b", re.I)
+DISLIKE = re.compile(r"\b(?:шутка (?:мимо|так себе|не зашла)|не зашло|плохая шутка|тупая шутка|неудачная шутка)\b", re.I)
+LIKE = re.compile(r"\b(?:шутка зашла|отличная шутка|хорошая шутка|удачная шутка|смешно пошутил)\b", re.I)
 THANK = re.compile(r"\b(?:спасибо|красавчик|выручил|респект|благодарю|молодец)\b", re.I)
 LAUGH = re.compile(r"(?:(?:ах|ха){2,}|\bору\b|[😂🤣😁])", re.I)
 DUEL = re.compile(r"\b(?:спорим|реванш|слабо|вызываю на дуэль|давай поспорим)\b", re.I)
 LABELS = {"stop": "просьба остановиться", "cool": "негативная реакция",
-          "laugh": "общая шутка", "warm": "поддержка", "duel": "вызов"}
+          "laugh": "общая шутка", "liked": "явная похвала шутке", "warm": "поддержка", "duel": "вызов"}
 INTERESTS = ("шахматы", "нелепые изобретения", "дворовый футбол", "космические экспедиции",
              "детективы", "история видеоигр", "кулинарные эксперименты", "скандинавские мифы")
 
@@ -78,6 +90,10 @@ def text_signal(text):
         return "stop"
     if SocialDecisionService.quiet(text):
         return None
+    if DISLIKE.search(text):
+        return "cool"
+    if LIKE.search(text) and not re.search(r"\bне\b", text, re.I):
+        return "liked"
     for pattern, kind in ((THANK, "warm"), (DUEL, "duel"), (LAUGH, "laugh")):
         if pattern.search(text):
             return kind
@@ -106,6 +122,7 @@ class State:
     reason_target: int | None = None
     humor: str = ""
     player_info: str = ""
+    voice_mode: str = ""
 
     def hint(self, text):
         if self.tone == "пауза" or STOP.search(text):
@@ -162,6 +179,7 @@ def derive(rows, user_id, now):
     counts = defaultdict(float)
     reason = "пока мало сигналов"
     pause = None
+    stops = set()
     latest = None
     personal = 0
     for actor, target, source, owner, signal, when in sorted(rows, key=lambda r: r[5], reverse=True):
@@ -172,6 +190,8 @@ def derive(rows, user_id, now):
             if owner != actor and signal in ("warm", "laugh") and age < 168:
                 people[source].add(actor)
             continue
+        if signal == "stop" and age < 4:
+            stops.add(actor)
         if actor == user_id and signal == "stop" and age < 24:
             pause = pause or target
         if (actor, target) in by_target:
@@ -188,7 +208,9 @@ def derive(rows, user_id, now):
         counts[signal] += 2 ** (-age / (24 * 10))
 
     mood = "ровное"
-    if len(recent) >= 2:
+    if len(stops) >= 2:
+        mood = "тихое, отвечай спокойно и по делу"
+    elif len(recent) >= 2:
         if sum(v in ("stop", "cool") for v in recent.values()) >= 2:
             mood = "тихое, отвечай спокойно и по делу"
         elif not (set(recent.values()) & {"stop", "cool"}):
@@ -200,7 +222,7 @@ def derive(rows, user_id, now):
         tone = "сдержаннее, без подколов"
     elif counts["duel"] >= 1.5:
         tone = "дружеское соперничество"
-    elif counts["laugh"] >= 1.5:
+    elif counts["laugh"] + counts["liked"] >= 1.5:
         tone = "можно коротко подхватить его шутку"
     elif counts["warm"] + counts["laugh"] >= 1.5:
         tone = "по-дружески, чуть теплее"
@@ -214,13 +236,22 @@ class PersonalityService:
 
     async def setup(self):
         if mode() != "off":
-            for query in SCHEMA:
+            for query in SCHEMA + jarvis_style.SCHEMA:
                 await self.db.execute_query_strict(query)
             await self.prune()
 
     async def prune(self):
         await self.db.execute_query_strict(
             "DELETE FROM jarvis_social_events WHERE at_time < now()-interval '30 days'")
+
+        sql = self.db.execute_query_strict
+        await sql(jarvis_style.PRUNE)
+        if jarvis_style.active(group()):
+            rows = await sql(jarvis_style.READ, (group(),))
+            count, _, _, candidates = await asyncio.to_thread(jarvis_style.analyze, rows)
+            chains = await asyncio.to_thread(jarvis_callbacks.find, rows)
+            log.info("Style shadow: %d samples, %d candidates, %d chains, %d across days",
+                     count, len(candidates), len(chains), sum(c.days > 1 for c in chains))
 
     async def record(self, chat, user, target, channel, signal, when):
         if not active(chat) or not user or user <= 0 or not signal:
@@ -234,10 +265,7 @@ class PersonalityService:
     async def paused(self, chat, user):
         if mode() != "inject" or not active(chat) or not user:
             return False
-        return bool(await self.db.execute_query_strict(
-            """SELECT 1 FROM jarvis_social_events WHERE chat_id=%s AND actor=%s
-               AND owner_id=0 AND signal='stop' AND at_time>now()-interval '24 hours' LIMIT 1""",
-            (chat, user)))
+        return bool(await self.db.execute_query_strict(PAUSE, (chat, user)))
 
     async def state(self, chat, user):
         if not active(chat) or not user or user <= 0:
@@ -246,11 +274,16 @@ class PersonalityService:
         if await sql("SELECT 1 FROM jarvis_social_prefs WHERE chat_id=%s AND user_id=%s AND disabled",
                      (chat, user)):
             return None
-        state = derive(await sql(RECENT, (chat,)), user, datetime.now(timezone.utc))
+        state = derive(await sql(RECENT, (chat, chat)), user, datetime.now(timezone.utc))
         if enabled("HUMOR") and mode() == "inject" and state.tone != "пауза":
             try:
-                result = await asyncio.wait_for(jarvis_humor.read(sql, chat), 0.15)
+                result = await asyncio.wait_for(jarvis_humor.read(sql, chat, user), 0.15)
                 state = replace(state, humor=result.hint())
+                from services import jarvis_voice
+                voice = jarvis_voice.mode(chat)
+                if (voice != "off" and not state.humor and jarvis_voice.approved()
+                        and await sql(jarvis_style.MEMBER, (chat, user))):
+                    state = replace(state, voice_mode=voice)
             except Exception:
                 log.warning("Humor feedback unavailable", exc_info=True)
         return state
@@ -264,7 +297,12 @@ class PersonalityService:
                     await conn.execute(PREF, (chat, user, action == "off"))
                 if action != "on":
                     await conn.execute(PURGE, (chat, user, user))
+                    cursor = await conn.execute("SELECT 1 WHERE to_regclass('jarvis_style_members') IS NOT NULL")
+                    if await cursor.fetchone():
+                        await conn.execute(jarvis_style.LEAVE, (chat, user))
 
     async def clear(self, chat):
+        if await self.db.execute_query_strict("SELECT 1 WHERE to_regclass('jarvis_style_samples') IS NOT NULL"):
+            await self.db.execute_query_strict("DELETE FROM jarvis_style_samples WHERE chat_id=%s", (chat,))
         if await self.db.execute_query_strict("SELECT 1 WHERE to_regclass('jarvis_social_events') IS NOT NULL"):
             await self.db.execute_query_strict("DELETE FROM jarvis_social_events WHERE chat_id=%s", (chat,))

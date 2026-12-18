@@ -1,10 +1,11 @@
 """One persistent two-message budget per chat, including competing workers."""
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 
 from services import jarvis_life as life, jarvis_personality as social
 from services.jarvis_player import PETS
-from services.social_decision import SocialDecisionService as Social
+from services.jarvis_timing import hold_reason
 
 log = logging.getLogger(__name__)
 
@@ -16,6 +17,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS jarvis_initiatives (
 CLAIM = """INSERT INTO jarvis_initiatives AS j(chat_id,latest,seen)
     SELECT %s,now(),jsonb_build_object(%s::text,%s::text)
     WHERE %s::date=(now() AT TIME ZONE 'Europe/Kyiv')::date
+      AND (SELECT id FROM messages WHERE chat_id=%s ORDER BY timestamp DESC,id DESC LIMIT 1)=%s
     ON CONFLICT(chat_id) DO UPDATE SET previous=j.latest,latest=excluded.latest,
     seen=j.seen || excluded.seen
     WHERE NOT j.seen @> excluded.seen
@@ -31,11 +33,9 @@ STATUS = """SELECT seen, (latest IS NULL OR latest <= now()-interval '4 hours')
     AND (previous IS NULL OR (previous <= now()-interval '24 hours'
       AND (previous AT TIME ZONE 'Europe/Kyiv')::date < %s::date))
     FROM jarvis_initiatives WHERE chat_id=%s"""
-RECENT = """SELECT user_id,left(message_text,600),extract(epoch FROM localtimestamp-timestamp)
+RECENT = """SELECT user_id,left(message_text,600),extract(epoch FROM localtimestamp-timestamp),id,message_id
     FROM messages WHERE chat_id=%s AND timestamp>localtimestamp-interval '90 minutes'
-    ORDER BY timestamp DESC LIMIT 20"""
-PAUSE = """SELECT 1 FROM jarvis_social_events WHERE chat_id=%s AND signal='stop'
-    AND owner_id=0 AND at_time>now()-interval '24 hours' LIMIT 1"""
+    ORDER BY timestamp DESC,id DESC LIMIT 20"""
 
 
 def edition(kind, day):
@@ -46,13 +46,19 @@ def edition(kind, day):
     return day.isoformat()
 
 
+@dataclass(frozen=True)
+class Window:
+    seen: dict
+    latest: int
+
+
 def suitable(rows, immediate=False):
-    people = [(uid, text, age) for uid, text, age in rows if uid > 0]
+    people = [(uid, text, age) for uid, text, age, *_ in rows if uid > 0]
     if len(people) < 4 or len({r[0] for r in people}) < 2:
         return False
-    if any(Social.quiet(text) or social.STOP.search(text) for _, text, _ in people[:8]):
+    if hold_reason([text for _, text, _ in people]):
         return False
-    if any(uid == 0 and age < 600 for uid, _, age in rows):
+    if any(uid == 0 and age < 600 for uid, _, age, *_ in rows):
         return False
     return (0 if immediate else 180) <= people[0][2] <= 2400
 
@@ -79,7 +85,7 @@ class Autonomy:
             except Exception:
                 log.warning("Could not remember manual Jarvis page", exc_info=True)
 
-    async def ready(self, chat, now, immediate=False):
+    async def ready(self, chat, now, trigger=None):
         if chat != self.chat or not 9 <= now.hour < 22 or self.busy(chat):
             return None
         director = self.handler.director
@@ -88,25 +94,32 @@ class Autonomy:
         rows = await self.sql(STATUS, (now.date(), chat))
         if rows and not rows[0][1]:
             return None
-        if not suitable(await self.sql(RECENT, (chat,)), immediate):
+        recent = await self.sql(RECENT, (chat,))
+        if not suitable(recent, immediate=trigger is not None):
             return None
-        if social.active(chat) and await self.sql(PAUSE, (chat,)):
+        if trigger is not None and recent[0][4] != trigger:
+            return None
+        if social.active(chat) and social.mode() == "inject" and await self.sql(social.PAUSE, (chat, None)):
             return None
         if not await director.allow(chat, reserve=False):
             return None
-        return rows[0][0] if rows else {}
+        return Window(rows[0][0] if rows else {}, recent[0][3])
 
-    async def claim(self, chat, kind, day):
-        return bool(await self.sql(CLAIM, (chat, kind, edition(kind, day), day, day)))
+    async def claim(self, chat, kind, day, latest):
+        if self.busy(chat):
+            return False
+        return bool(await self.sql(CLAIM, (chat, kind, edition(kind, day), day, chat, latest, day)))
 
-    async def permit(self, chat, kind, *, cooldown=None):
+    async def permit(self, chat, kind, *, cooldown=None, trigger=None, initial=None):
         now = datetime.now(life.KYIV)
-        seen = await self.ready(chat, now, immediate=kind == "flash")
-        if seen is None or seen.get(kind) == edition(kind, now.date()):
+        window = await self.ready(chat, now, trigger=trigger)
+        if window is None or window.seen.get(kind) == edition(kind, now.date()):
+            return False
+        if initial is not None and window.latest != initial.latest:
             return False
         if cooldown and not await self.sql(*cooldown):
             return False
-        return await self.claim(chat, kind, now.date())
+        return await self.claim(chat, kind, now.date(), window.latest)
 
     async def choose(self, now, seen, profile):
         day = now.date()
@@ -157,16 +170,22 @@ class Autonomy:
                     and profile.xp < PETS.xp_thresholds["max_xp"]):
                 await player.care(self.chat, day)
                 profile = await player.profile(self.chat)
-            seen = await self.ready(self.chat, now)
-            if seen is None:
+            window = await self.ready(self.chat, now)
+            if window is None:
                 return
-            candidate = await self.choose(now, seen, profile)
+            candidate = await self.choose(now, window.seen, profile)
             if not candidate:
                 return
             kind, text = candidate
+            current = await self.sql(RECENT, (self.chat,))
+            if not suitable(current) or current[0][3] != window.latest or self.busy(self.chat):
+                return
+            if (social.active(self.chat) and social.mode() == "inject"
+                    and await self.sql(social.PAUSE, (self.chat, None))):
+                return
             if kind == "case" and not await self.handler.director.allow(self.chat):
                 return
-            if not await self.claim(self.chat, kind, day):
+            if not await self.claim(self.chat, kind, day, window.latest):
                 return
             if kind == "case":
                 payload = self.handler.case_payload(day)

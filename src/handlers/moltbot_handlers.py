@@ -29,7 +29,7 @@ from services import llm_trace
 from services.persona_tools import WEB_SEARCH_TOOL
 from services.media_understanding import MediaUnderstanding
 from services.link_reader import links_block, extract_urls
-from services import memory_v2, jarvis_personality as social
+from services import memory_v2, jarvis_personality as social, jarvis_style, jarvis_timing, jarvis_voice
 
 # Bound to a single reply, including retries. No actor ID is added to provider prompts.
 _SOCIAL_TURN = contextvars.ContextVar("jarvis_social_turn", default=None)
@@ -634,6 +634,11 @@ class MoltbotHandlers:
                     "ON CONFLICT (chat_id, message_id) WHERE message_id IS NOT NULL DO NOTHING",
                     (message.chat.id, message.from_user.id, text, name, message.message_id, reply_to),
                 )
+                if text_override is None and jarvis_style.active(message.chat.id):
+                    try:
+                        await jarvis_style.observe(self.db.execute_query_strict, message)
+                    except Exception:
+                        logger.warning("Style sample skipped")
         except Exception as e:
             logger.warning(f"MoltBot: failed to store user message: {e}")
 
@@ -1734,6 +1739,10 @@ class MoltbotHandlers:
             identity = ""
         state = _social_state(chat_id)
         hint = state.hint(user_text) if state else ""
+        vow = self._vow_overlay(chat_id)
+        repetition = self._repetition_hint(history)
+        voice = (jarvis_voice.cue(state, user_text, history, blocked=bool(vow or repetition))
+                 if state and getattr(state, "voice_mode", "") else "")
         memory_block = await self._retrieve_memory(sender_name, user_text, chat_id)
         snapshot = self._get_context_builder().build(
             identity=identity,
@@ -1744,10 +1753,10 @@ class MoltbotHandlers:
             history=history,
             sender_name=sender_name,
             user_text=user_text,
-            post_prompt="\n".join(p_ for p_ in (self._POST_PROMPT_BASE, self._repetition_hint(history), hint,
+            post_prompt="\n".join(p_ for p_ in (self._POST_PROMPT_BASE, repetition, hint, voice,
                                                  REACT_REPLY_HINT if _REACT_OPTION.get() else "") if p_),
             clock=self._clock_text(),
-            overlay="\n\n".join(p_ for p_ in (self._persona_overlay(), self._vow_overlay(chat_id)) if p_),
+            overlay="\n\n".join(p_ for p_ in (self._persona_overlay(), vow) if p_),
             retrieved_memory=memory_block if MEMORY_V2_MODE == "inject" else "",
         )
         trace = llm_trace.current()
@@ -1755,6 +1764,8 @@ class MoltbotHandlers:
             trace.sections = dict(snapshot.section_chars)
             if hint:
                 trace.sections["personality"] = len(hint)
+            if voice:
+                trace.sections["voice"] = len(voice)
             trace.prompt_version = prompt_version
         return snapshot
 
@@ -2521,7 +2532,7 @@ class MoltbotHandlers:
         skip = self._reaction_gate(chat_id, text, now)
         if skip or not Settings.OPENROUTER_API_KEY:
             return
-        if enabled("SOCIAL_GATE") and SocialDecisionService.quiet(text):
+        if enabled("SOCIAL_GATE") and jarvis_timing.hold_reason([text]):
             return
         if not await AIBudgetService(self.db).allow_background():
             return
@@ -2549,6 +2560,9 @@ class MoltbotHandlers:
             llm_trace.apply_response(trace.attempts[-1] if trace.attempts else None, data)
             raw = data["choices"][0]["message"].get("content") or ""
             emoji = self._parse_reaction_decision(raw, recent)
+            if emoji and enabled("SOCIAL_GATE") and not await jarvis_timing.still_current(
+                    self.db.execute_query_strict, chat_id, message.message_id):
+                emoji = None
             if emoji:
                 await self.bot.set_message_reaction(
                     chat_id=chat_id, message_id=message.message_id,

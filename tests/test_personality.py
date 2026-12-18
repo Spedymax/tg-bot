@@ -219,3 +219,32 @@ async def test_profile_links_only_to_own_evidence(monkeypatch):
     assert "https://t.me/c/321654/21" in text
     assert "/22" not in text and "/23" not in text
     assert "просьба остановиться" in text
+
+
+@pytest.mark.asyncio
+async def test_three_friends_personal_stop_and_shared_quiet(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+    monkeypatch.setattr(social, "datetime", Clock)
+    monkeypatch.setenv("JARVIS_HUMOR", "1")
+    db = AsyncMock()
+    service = social.PersonalityService(db)
+    events = [ev(1, 21, "stop", 1)]
+    async def sql(query, params):
+        if query == social.RECENT:
+            return events
+        if query == social.jarvis_humor.RECENT:
+            return [(21, 1, "stop", "Суд постановил")]
+        return []
+    db.execute_query_strict.side_effect = sql
+    first, second, third = [await service.state(CHAT, uid) for uid in (1, 2, 3)]
+    assert first.tone == "пауза"
+    for other in (second, third):
+        assert other.tone == "обычно" and not other.humor
+        assert not other.hint("срочно помогите")
+    events.extend([ev(2, 22, "stop", 1), ev(1, 24, "laugh"), ev(2, 25, "laugh")])
+    assert social.derive(events, 3, NOW).mood.startswith("тихое")
+    assert social.derive(events, 3, NOW + timedelta(hours=5)).mood == "ровное"
+    assert social.derive(events, 1, NOW + timedelta(hours=5)).tone == "пауза"

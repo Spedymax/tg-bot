@@ -26,6 +26,8 @@ def incoming(mid, uid, text, chat=PILOT, reply=None):
 
 @pytest.fixture
 def dispatch(monkeypatch):
+    from handlers import jarvis_sprint
+    monkeypatch.setattr(jarvis_sprint, "sleep", AsyncMock())
     for name in ("WHO", "FLASHBACKS", "LORE"):
         monkeypatch.setenv(f"JARVIS_{name}", "1")
     monkeypatch.setenv("JARVIS_QUOTE_CHAT_ID", str(PILOT))
@@ -76,7 +78,7 @@ async def test_pilot_game_and_consent(dispatch):
 @pytest.mark.asyncio
 async def test_original_reply_replaces_reaction(dispatch):
     feed, sql, h = dispatch
-    sql.side_effect = [[("Отличный план!",)], ROWS, [(PILOT,)], [(11,)]]
+    sql.side_effect = [[("Отличный план!",)], ROWS, [(32, "Снова открываем клуб любителей картошки?")], [(PILOT,)], [(11,)]]
     sent = await feed(incoming(32, 2, "Снова открываем клуб любителей картошки?"))
     assert sql.await_args_list[1].args == (POOL, (PILOT, 7, 7))
     assert len(sent) == 1 and isinstance(sent[0], SendMessage)
@@ -155,7 +157,7 @@ async def test_callback_by_title(dispatch, monkeypatch):
     line = "Ну что, ВЕЛИКАЯ приватизация опять началась?"
     assert callback(line, [row, row]) is None
     assert callback("великая приватизациями", [row]) is None
-    sql.side_effect = [[(line,)], [row], [(PILOT,)], [(11,)]]
+    sql.side_effect = [[(line,)], [row], [(33, line)], [(PILOT,)], [(11,)]]
     result = (await feed(incoming(33, 2, line)))[0]
     assert result.reply_parameters.message_id == 11
     assert not result.reply_parameters.allow_sending_without_reply

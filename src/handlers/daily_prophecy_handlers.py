@@ -706,8 +706,10 @@ class DailyProphecyHandlers:
     async def post_daily_prophecy(self, chat_id: int):
         await self._ensure_table()
         try:
-            if self.autonomy and await self.autonomy.ready(chat_id, datetime.now(ZoneInfo("Europe/Kyiv"))) is None:
-                return
+            if self.autonomy:
+                initial = await self.autonomy.ready(chat_id, datetime.now(ZoneInfo("Europe/Kyiv")))
+                if initial is None:
+                    return
             roster = await self._get_roster(chat_id)
             if not roster:
                 logger.info("DailyProphecy: empty roster, skipping")
@@ -745,7 +747,7 @@ class DailyProphecyHandlers:
                 logger.error("DailyProphecy: could not parse any prophecy, skipping post")
                 return
 
-            if self.autonomy and not await self.autonomy.permit(chat_id, "prophecy"):
+            if self.autonomy and not await self.autonomy.permit(chat_id, "prophecy", initial=initial):
                 return
             await self.bot.send_message(
                 chat_id, self._build_message(scene, prophecies), parse_mode='HTML', disable_notification=True,

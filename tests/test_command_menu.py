@@ -14,6 +14,7 @@ def configured(monkeypatch):
     chat = Settings.CHAT_IDS["main"]
     monkeypatch.setenv("JARVIS_PERSONALITY_CHAT_ID", str(chat))
     monkeypatch.setenv("JARVIS_PERSONALITY", "inject")
+    monkeypatch.setenv("JARVIS_STYLE", "shadow")
     for key in ("WHO", "FLASHBACKS", "LORE", "LIFE", "HUMOR", "PLAYER"):
         monkeypatch.setenv("JARVIS_" + key, "1")
     return chat
