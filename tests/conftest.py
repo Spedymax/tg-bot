@@ -1,3 +1,8 @@
+import os
+from contextlib import asynccontextmanager
+import shutil
+import subprocess
+import tempfile
 import pytest
 
 
@@ -29,3 +34,41 @@ def _no_real_llm_keys(monkeypatch):
     for name in ("OPENROUTER_API_KEY", "TOGETHER_API_KEY", "GEMINI_API_KEY", "BRAVE_API_KEY"):
         if hasattr(Settings, name):
             monkeypatch.setattr(Settings, name, None, raising=False)
+
+
+class LocalDB:
+    def __init__(self, path):
+        self.path = path
+
+    @asynccontextmanager
+    async def connection(self):
+        import psycopg
+        async with await psycopg.AsyncConnection.connect(
+                host=self.path, dbname="postgres", user="slot_test") as conn:
+            yield conn
+
+    async def execute_query_strict(self, sql, args=()):
+        async with self.connection() as conn:
+            cur = await conn.execute(sql, args)
+            return await cur.fetchall() if cur.description else []
+
+
+@pytest.fixture
+def local_db(monkeypatch):
+    for key in ("PGHOSTADDR", "PGSERVICE", "PGPORT", "PGOPTIONS"):
+        monkeypatch.delenv(key, raising=False)
+    if not all(shutil.which(cmd) for cmd in ("initdb", "pg_ctl")) or (
+            hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("needs local PostgreSQL tools and a non-root user")
+    with tempfile.TemporaryDirectory(dir="/tmp") as path:
+        data = path + "/data"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+        subprocess.run(["initdb", "-D", data, "-U", "slot_test", "-A", "trust",
+                        "--locale=C", "-E", "UTF8"], check=True, env=env, stdout=subprocess.DEVNULL)
+        ctl = ["pg_ctl", "-D", data, "-w"]
+        subprocess.run(ctl + ["-l", path + "/log", "-o", f"-h '' -k {path}", "start"],
+                       env=env, check=True)
+        try:
+            yield LocalDB(path)
+        finally:
+            subprocess.run(ctl + ["-m", "fast", "stop"], env=env, check=True)

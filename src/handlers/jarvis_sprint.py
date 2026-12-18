@@ -114,6 +114,7 @@ class JarvisSprint:
         self.director = None
         self.budget = AIBudgetService(db)
         self.router = Router()
+        self.router.message.register(self.promises, Command("promises"))
         self.router.message.register(self.tools, Command("tools"))
         self.router.message.register(self.admin, Command("humor", "budget", "features", "jarvis_debug"))
         self.withdrawals = {}
@@ -144,6 +145,22 @@ class JarvisSprint:
             if enabled("LORE"):
                 await self.sql(quote_games.TITLE)
                 await self.sql(quote_games.DEFINITION)
+
+    async def promises(self, m):
+        from services import jarvis_promises
+        if (m.chat.type != "supergroup" or not m.from_user or m.from_user.is_bot
+                or m.sender_chat or not jarvis_promises.available(m.chat.id)):
+            return
+        parts = m.text.split(maxsplit=1)
+        arg = parts[1] if len(parts) == 2 else "1"
+        if not (arg.isascii() and arg.isdigit() and len(arg) <= 5 and int(arg) > 0):
+            return await m.answer("Укажи номер страницы, например /promises 2.")
+        try:
+            text = await jarvis_promises.render(self.sql, m.chat.id, int(arg))
+        except Exception:
+            log.exception("Promise list unavailable")
+            return await m.answer("Сейчас не могу проверить договорённости. Попробуй позже.")
+        await m.answer(text, parse_mode="HTML", disable_web_page_preview=True)
 
     async def tools(self, m):
         from services.command_menu import admin_guide

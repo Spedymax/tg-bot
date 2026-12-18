@@ -22,8 +22,8 @@ from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
 
-EXTRACTOR_VERSION = "mx-3"
-POLICY_VERSION = "mp-1"
+EXTRACTOR_VERSION = "mx-4"
+POLICY_VERSION = "mp-2"
 
 KINDS = ("profile_fact", "preference", "episode", "open_loop", "attributed_claim", "lore_candidate")
 TTL_DAYS = {
@@ -248,6 +248,19 @@ def decide(c: Candidate, batch: dict[int, dict], existing: dict[int, dict], now:
         claim = "self" if d.subject_user_id in d.source_author_ids else "third_party"
     c.claim_type = claim
     kind = c.kind
+    target = existing.get(c.supersedes)
+    if kind == "open_loop":
+        if (len(sources) != len(c.source_message_ids) or claim == "third_party"
+                or (d.subject_user_id is None and (claim != "group" or len(d.source_author_ids) < 2))):
+            d.reason = "promise needs direct evidence"
+            return d
+        if c.supersedes and (not target or target["kind"] != kind
+                             or target.get("subject_user_id") != d.subject_user_id):
+            d.reason = "invalid promise transfer"
+            return d
+    elif target and target["kind"] == "open_loop":
+        d.reason = "use a sourced outcome to close a promise"
+        return d
     if claim == "third_party" and kind in ("profile_fact", "preference"):
         kind = "attributed_claim"                  # never promote hearsay to fact
     if kind == "attributed_claim":
@@ -349,18 +362,27 @@ def rank(items: list[dict], author_id: int | None, mentioned: set[int], now: dat
     return out
 
 
-def parse_closes(raw: Any, existing: dict[int, dict]) -> list[int]:
-    """Extractor `closes` → ids of ACTIVE open loops only (it can't close a fact by mistake)."""
-    ids = raw.get("closes") if isinstance(raw, dict) else None
-    out = []
-    for x in ids or []:
-        try:
-            item_id = int(x)
-        except (TypeError, ValueError):
+def outcomes(raw, existing, batch):
+    """Only participants can settle a loop. Conflicting resolutions stay pending."""
+    result = {}
+    conflicts = set()
+    for entry in raw.get("closes") or []:
+        if not isinstance(entry, dict):
             continue
-        if existing.get(item_id, {}).get("kind") == "open_loop" and item_id not in out:
-            out.append(item_id)
-    return out
+        key, src, outcome = (entry.get(k) for k in ("id", "source_message_id", "outcome"))
+        if type(key) is not int or type(src) is not int or outcome not in ("done", "cancelled"):
+            continue
+        item, msg = existing.get(key), batch.get(src)
+        if (not item or item["kind"] != "open_loop" or item.get("status") != "active"
+                or not msg or msg["is_bot"]):
+            continue
+        owner = item.get("subject_user_id")
+        if msg["user_id"] not in ([owner] if owner else item["source_author_ids"]):
+            continue
+        if key in result and result[key][0] != outcome:
+            conflicts.add(key)
+        result[key] = (outcome, src)
+    return {k: v for k, v in result.items() if k not in conflicts}
 
 
 def hanging_loop(loops: list[dict], author_id: int | None, mentioned: set[int], now: datetime,
@@ -431,7 +453,9 @@ EXTRACT_PROMPT = """Ты извлекаешь долговременную па�
 - subject — о ком запись (не обязательно автор сообщения). Если Богдан пишет про работу Юры, subject — Юра.
 - kind: profile_fact (только стабильное: работа, учёба, город, семья) | preference | episode (что происходит сейчас, текущие занятия и события) | open_loop | attributed_claim | lore_candidate
 - open_loop — то, у чего должен быть итог: договорились что-то сделать («в субботу 26.09 играем в доту»), пообещали, поспорили/поставили («спорим на пиво, что Юра не апнет титана до конца месяца»), незакрытый спор. Кто, что и когда — в тексте. Просто «хочу когда-нибудь» — не open_loop.
-- closes — id записей [open_loop] из «уже известно», которые в новых сообщениях получили итог: сыграли, отменили, спор решён, обещание выполнено. Не уверен — не закрывай.
+- Для личного open_loop укажи автора обещания в subject и его собственную реплику. Для общего плана subject=null, claim_type=group, нужны сообщения двух участников. Учитывай последнее решение за весь пакет. Не добавляй уже выполненное или отменённое.
+- Перенос срока — новый open_loop с supersedes прежней записи, без closes. При противоречии без ясного решения ничего не меняй. Записи [закрыто] даны для контекста, не открывай их снова из-за пересказа.
+- В closes укажи итог существующего open_loop только по явной реплике участника. Пример элемента {{"id": 7, "outcome": "done", "source_message_id": 123}}. done — выполнено, cancelled — отменено. Не уверен — не закрывай.
 - text: одно короткое предложение по-русски, с датой, если она важна («в субботу 26.09»), без «недавно».
 - Лучше пустой список, чем мусор.
 
@@ -468,11 +492,15 @@ def _row(row: tuple, cols: str = _ITEM_COLS) -> dict:
 class MemoryStore:
     """DB side of Memory v2. `db` is the bot's DatabaseManager (strict queries for writes)."""
 
-    def __init__(self, db):
+    def __init__(self, db, *, conn=None):
         self.db = db
+        self.conn = conn
         self._loops_offered: dict[int, datetime] = {}   # open loop id → when it was last offered to the persona
 
     async def _q(self, sql: str, params: tuple = ()) -> list[tuple]:
+        if self.conn is not None:
+            cursor = await self.conn.execute(sql, params)
+            return await cursor.fetchall() if cursor.description else []
         return await self.db.execute_query_strict(sql, params) or []
 
     async def ensure_schema(self) -> None:
@@ -515,6 +543,46 @@ class MemoryStore:
             "AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY last_seen_at DESC LIMIT %s",
             (chat_id, limit))
         return {r[0]: _row(r) for r in rows}
+
+    async def past_loops(self, chat_id):
+        rows = await self._q(
+            "SELECT id, subject_user_id, text FROM memory_items WHERE chat_id=%s "
+            "AND kind='open_loop' AND status IN ('closed','superseded') AND NOT sensitive "
+            "AND last_seen_at > NOW() - INTERVAL '14 days' ORDER BY last_seen_at DESC LIMIT 20",
+            (chat_id,))
+        return {key: dict(kind="закрыто", subject_user_id=uid, text=text) for key, uid, text in rows}
+
+    async def commit_batch(self, chat_id, parsed, batch, existing, past, now, created_by, stats):
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("memories"), list):
+            raise ValueError("Invalid memory extraction")
+        candidates = parse_candidates(parsed)
+        endings = outcomes(parsed, existing, batch)
+        moves = [c.supersedes for c in candidates if c.kind == "open_loop" and c.supersedes]
+        conflicts = {k for k in moves if k in endings or moves.count(k) > 1}
+        # Only lock after the network request. A manual and automatic run can overlap.
+        async with self.db.connection() as conn, conn.transaction():
+            tx = MemoryStore(self.db, conn=conn)
+            state = await tx._q("SELECT last_message_row_id FROM memory_extract_state "
+                                "WHERE chat_id=%s FOR UPDATE", (chat_id,))
+            if not state or state[0][0] >= min(batch):
+                return
+            for cand in candidates:
+                decision = decide(cand, batch, existing, now)
+                if cand.kind == "open_loop" and (cand.supersedes in conflicts or any(
+                        prev["subject_user_id"] == decision.subject_user_id
+                        and prev["text"].casefold() == cand.text.casefold() for prev in past.values())):
+                    decision.action, decision.reason = "reject", "conflicting or resolved promise"
+                if decision.action == "supersede" and cand.kind == "open_loop":
+                    live = await tx._q("SELECT id FROM memory_items WHERE chat_id=%s AND id=%s "
+                                       "AND status='active' FOR UPDATE", (chat_id, decision.target_id))
+                    if not live:
+                        continue
+                await tx.apply(chat_id, decision, created_by)
+                stats[decision.action] += 1
+            for key, (outcome, src) in endings.items():
+                if key not in conflicts and await tx.close(chat_id, key, src, outcome):
+                    stats["close"] += 1
+            await tx.advance_cursor(chat_id, max(batch))
 
     async def advance_cursor(self, chat_id: int, row_id: int) -> None:
         await self._q("UPDATE memory_extract_state SET last_message_row_id = GREATEST(last_message_row_id, %s), "
@@ -578,12 +646,12 @@ class MemoryStore:
                 items.append(loop)
         return items
 
-    async def close(self, chat_id: int, item_id: int, source_ids: list[int]) -> bool:
+    async def close(self, chat_id: int, item_id: int, source_id: int, outcome: str) -> bool:
         """An open loop got its outcome (played, cancelled, bet settled): it stops being retrieved."""
-        rows = await self._q("UPDATE memory_items SET status = 'closed' WHERE id = %s AND chat_id = %s "
+        rows = await self._q("UPDATE memory_items SET status = 'closed', last_seen_at=NOW() WHERE id = %s AND chat_id = %s "
                              "AND status = 'active' AND kind = 'open_loop' RETURNING id", (item_id, chat_id))
         if rows:
-            await self.audit(chat_id, item_id, "close", {"batch": source_ids[:1] + source_ids[-1:]})
+            await self.audit(chat_id, item_id, "close", {"source_message_id": source_id, "outcome": outcome})
         return bool(rows)
 
     async def mark_used(self, ids: list[int]) -> None:

@@ -1182,6 +1182,7 @@ class MoltbotHandlers:
 == ФОРМАТ ПАМЯТИ (именно такие заголовки) ==
 
 == ЧТО ПРОИСХОДИТ СЕЙЧАС ==
+Учитывай переносы, отмены и выполнение. Не выдавай завершённые договорённости за открытые.
 Чем сейчас живут ребята: дела, планы, события, повторяющиеся темы. Коротко, по факту, с датой, если она важна («в субботу 26.09 играют»), а не «недавно»/«скоро».
 
 == ЖИВЫЕ ВНУТРЯКИ ==
@@ -1559,8 +1560,9 @@ class MoltbotHandlers:
                 return stats
             stats["messages"] = len(rows)
             existing = await store.active_items(chat_id)
+            past = await store.past_loops(chat_id)
             prompt = memory_v2.EXTRACT_PROMPT.format(
-                existing=memory_v2.format_existing(existing),
+                existing=memory_v2.format_existing(existing | past),
                 messages=memory_v2.format_messages_for_extractor(
                     [(r[0], KNOWN_MEMBERS.get(r[4], r[1]), r[2], r[3]) for r in rows]),
             )
@@ -1574,18 +1576,10 @@ class MoltbotHandlers:
             raw = data["choices"][0]["message"].get("content") or ""
             match = re.search(r"\{.*\}", raw, flags=re.DOTALL)
             parsed = json.loads(match.group(0)) if match else {}
-            candidates = memory_v2.parse_candidates(parsed)
             batch = {r[0]: {"user_id": r[4], "name": KNOWN_MEMBERS.get(r[4], r[1]), "is_bot": r[4] == 0}
                      for r in rows}
             created_by = f"{memory_v2.EXTRACTOR_VERSION}/{memory_v2.POLICY_VERSION}/{MEMORY_EXTRACTOR_MODEL}"
-            for cand in candidates:
-                decision = memory_v2.decide(cand, batch, existing, now)
-                await store.apply(chat_id, decision, created_by)
-                stats[decision.action] += 1
-            for item_id in memory_v2.parse_closes(parsed, existing):
-                if await store.close(chat_id, item_id, [r[0] for r in rows]):
-                    stats["close"] += 1
-            await store.advance_cursor(chat_id, rows[-1][0])
+            await store.commit_batch(chat_id, parsed, batch, existing, past, now, created_by, stats)
             trace.finish("ok", json.dumps(stats))
             logger.info(f"MoltBot: memory v2 extraction for chat {chat_id}: {stats}")
         except Exception as e:

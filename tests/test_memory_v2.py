@@ -157,11 +157,25 @@ def _loop(i, subject=None, age_days=2, used_hours=None, authors=()):
             "last_used_at": NOW - timedelta(hours=used_hours) if used_hours is not None else None}
 
 
-def test_parse_closes_only_touches_active_open_loops():
-    existing = {7: {"kind": "open_loop"}, 8: {"kind": "profile_fact"}}
-    assert mv.parse_closes({"closes": [7, "8", "x", 99, 7]}, existing) == [7]
-    assert mv.parse_closes({"memories": []}, existing) == []
-    assert mv.parse_closes([], existing) == []
+def test_only_sourced_consistent_outcomes_from_owner():
+    existing = {7: dict(kind="open_loop", status="active", subject_user_id=MAX),
+                8: dict(kind="profile_fact", status="active")}
+    done = dict(id=7, source_message_id=103, outcome="done")
+    invalid = [7, "8", {}, dict(done, id=8), dict(done, id=99), dict(done, outcome="maybe"),
+               dict(done, source_message_id=102), dict(done, source_message_id=999)]
+    assert mv.outcomes({"closes": invalid}, existing, BATCH) == {}
+    assert mv.outcomes({"closes": [done]}, existing, BATCH) == {7: ("done", 103)}
+    assert not mv.outcomes({"closes": [done, dict(done, outcome="cancelled")]}, existing, BATCH)
+    existing[7]["status"] = "closed"
+    assert not mv.outcomes({"closes": [done]}, existing, BATCH)
+
+
+def test_promise_hearsay_and_unrelated_supersession():
+    loop = {7: dict(kind="open_loop", subject_user_id=MAX, text="обещал")}
+    for candidate in (cand(kind="open_loop", source_message_ids=[102]),
+                      cand(kind="open_loop", source_message_ids=[101, 999]),
+                      cand(kind="open_loop", supersedes=7), cand(supersedes=7)):
+        assert mv.decide(candidate, BATCH, loop, NOW).action == "reject"
 
 
 def test_hanging_loop_is_rare_and_about_people_in_the_scene():

@@ -1,13 +1,7 @@
 """Run with PostgreSQL initdb and pg_ctl on PATH. No external database is used."""
 import asyncio
-from contextlib import asynccontextmanager
-import os
-import shutil
-import subprocess
-import tempfile
 from unittest.mock import AsyncMock
 
-import psycopg
 import pytest
 
 from database.player_service import PlayerService
@@ -32,42 +26,6 @@ CREATE TABLE pisunchik_data (
  pet_death_pending_notify boolean, wordle_streak int, wordle_max_streak int,
  wordle_wins int, wordle_played int, wordle_last_played_date timestamptz)
 """
-
-
-class LocalDB:
-    def __init__(self, path):
-        self.path = path
-
-    @asynccontextmanager
-    async def connection(self):
-        async with await psycopg.AsyncConnection.connect(
-                host=self.path, dbname="postgres", user="slot_test") as conn:
-            yield conn
-
-    async def execute_query_strict(self, sql, args=()):
-        async with self.connection() as conn:
-            return await (await conn.execute(sql, args)).fetchall()
-
-
-@pytest.fixture
-def local_db(monkeypatch):
-    for key in ("PGHOSTADDR", "PGSERVICE", "PGPORT", "PGOPTIONS"):
-        monkeypatch.delenv(key, raising=False)
-    if not all(shutil.which(cmd) for cmd in ("initdb", "pg_ctl")) or (
-            hasattr(os, "geteuid") and os.geteuid() == 0):
-        pytest.skip("needs local PostgreSQL tools and a non-root user")
-    with tempfile.TemporaryDirectory(dir="/tmp") as path:
-        data = path + "/data"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
-        subprocess.run(["initdb", "-D", data, "-U", "slot_test", "-A", "trust",
-                        "--locale=C", "-E", "UTF8"], check=True, env=env, stdout=subprocess.DEVNULL)
-        ctl = ["pg_ctl", "-D", data, "-w"]
-        subprocess.run(ctl + ["-l", path + "/log", "-o", f"-h '' -k {path}", "start"],
-                       env=env, check=True)
-        try:
-            yield LocalDB(path)
-        finally:
-            subprocess.run(ctl + ["-m", "fast", "stop"], env=env, check=True)
 
 
 @pytest.mark.asyncio

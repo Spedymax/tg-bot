@@ -6,7 +6,7 @@ from aiogram.types import (BotCommand, BotCommandScopeChat, BotCommandScopeChatM
 
 from config.settings import Settings
 from services.ai_budget import enabled
-from services import jarvis_personality as social
+from services import jarvis_personality as social, jarvis_promises
 
 log = logging.getLogger(__name__)
 
@@ -147,6 +147,8 @@ GROUP_SHORTCUTS.update({"analitika", "sho_tam_novogo", "court_stop", "deliver_ve
 
 def menu(archive, chat=None, *, private=False, admin=False, prompt_admin=False):
     items = {"start": PUBLIC["start"]}
+    if not private and jarvis_promises.available(chat):
+        items["promises"] = "Открытые договорённости и ссылки на сообщения"
     if social.group() and (private or chat == social.group()):
         from services import jarvis_style
         items["jarvis_me"] = "Настройки общения с Джарвисом · on, off, reset"
