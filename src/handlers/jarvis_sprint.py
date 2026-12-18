@@ -114,6 +114,7 @@ class JarvisSprint:
         self.director = None
         self.budget = AIBudgetService(db)
         self.router = Router()
+        self.router.message.register(self.tools, Command("tools"))
         self.router.message.register(self.admin, Command("humor", "budget", "features", "jarvis_debug"))
         self.withdrawals = {}
         self.router.callback_query.register(self.withdraw, F.data.startswith("junq:"))
@@ -143,6 +144,13 @@ class JarvisSprint:
             if enabled("LORE"):
                 await self.sql(quote_games.TITLE)
                 await self.sql(quote_games.DEFINITION)
+
+    async def tools(self, m):
+        from services.command_menu import admin_guide
+        if (not m.from_user or m.from_user.is_bot or m.sender_chat
+                or m.from_user.id not in Settings.ADMIN_IDS):
+            return
+        await m.answer(admin_guide(m.chat.type == "private"), parse_mode="HTML")
 
     async def admin(self, m):
         if m.chat.type != "private" or not m.from_user or m.from_user.id not in Settings.ADMIN_IDS:
@@ -269,7 +277,7 @@ class JarvisSprint:
             if m.chat.id != quote_chat() or not (enabled("WHO") or enabled("FLASHBACKS") or enabled("LORE")):
                 tables = await self.sql("SELECT to_regclass('jarvis_quotes')")
                 if not tables or not tables[0][0]:
-                    return
+                    return await m.answer("Нет доступного архива цитат. Попробуй позже.")
             if not src:
                 return await self.confirm_withdrawal(m)
             if not src.from_user or src.from_user.id != m.from_user.id:

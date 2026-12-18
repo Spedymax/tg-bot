@@ -17,6 +17,7 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message, BufferedInputFile
 
+from services.command_menu import refresh_private_menu
 from services.prompt_service import get_prompt_service
 
 logger = logging.getLogger(__name__)
@@ -332,6 +333,7 @@ async def cmd_grant(message: Message, command: CommandObject):
         return
     granter = message.from_user.id if message.from_user else 0
     added = await get_prompt_service().grant(target_id, username, granter)
+    await refresh_private_menu(message.bot, target_id, True)
     if added:
         logger.info(f"prompt_handlers: granted {target_id} by {granter}")
         await message.reply(f"OK, {args} (id={target_id}) добавлен в админы")
@@ -352,6 +354,8 @@ async def cmd_revoke(message: Message, command: CommandObject):
         await message.reply(f"Не могу найти {args}")
         return
     ok, msg = await get_prompt_service().revoke(target_id)
+    if ok:
+        await refresh_private_menu(message.bot, target_id, False)
     await message.reply(f"{args}: {msg}")
 
 

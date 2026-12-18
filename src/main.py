@@ -228,7 +228,12 @@ async def _main():
 
     # ── Register Telegram command menu ───────────────────────────────────────
     from services.command_menu import register_commands
-    await register_commands(bot, quote_chat())
+    try:
+        prompt_admins = {row["user_id"] for row in await prompt_service.list_admins()}
+    except Exception:
+        logging.warning("Could not load prompt menu permissions", exc_info=True)
+        prompt_admins = set()
+    await register_commands(bot, quote_chat(), prompt_admins)
 
     try:
         await bot.send_message(Settings.ADMIN_IDS[0], 'Bot restarted (aiogram v3)!')

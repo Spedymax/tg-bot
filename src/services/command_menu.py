@@ -33,6 +33,7 @@ PUBLIC = {
 }
 
 ADMIN = {
+    "tools": "Справочник администратора · группа и личка",
     "wordle_test": "Тестовая ссылка в личку (адм)",
     "vow": "Обет бота: /vow_emoji [дни] [текст] — всё в чат только эмодзи, /vow_off",
     "memory": "Показать память чата (адм)",
@@ -100,7 +101,7 @@ OPERATIONS = {
     "pudge_summary": "Сводка рейда",
     "pudge_help": "Команды рейда",
 }
-TOOLS = {
+PROMPT = {
     "prompt": "Показать AI Identity",
     "setprompt": "Заменить AI Identity (адм)",
     "promptlog": "История версий Identity",
@@ -109,10 +110,11 @@ TOOLS = {
     "grant": "Дать админ-доступ (адм)",
     "revoke": "Отозвать админ-доступ",
     "admins": "Список админов промпта",
+}
+TOOLS = {
     "budget": "Бюджет ИИ и прогноз",
     "features": "Включённые функции Джарвиса",
     "jarvis_debug": "Модели и затраты за 30 дней",
-    "jarvis_state": "Настроение и отношения Джарвиса",
     "pudge_start": "Создать рейд",
     "pudge_intro_test": "Проверить вступление рейда",
     "pudge_merchant_test": "Проверить торговца",
@@ -136,9 +138,16 @@ LIFE = {
 }
 
 
-def menu(archive, chat=None, *, private=False, admin=False):
+# Keep each command in at least one native menu. The handlers still accept
+# explicit commands in their original scopes, including non-main groups.
+PRIVATE_SHORTCUTS = {k for k in ADMIN if k.startswith(("mem_", "memory_"))} | {"vow_emoji", "vow_off"}
+GROUP_SHORTCUTS = {k for k in OPERATIONS if k.startswith("pudge_") and k != "pudge_help"}
+GROUP_SHORTCUTS.update({"analitika", "sho_tam_novogo", "court_stop", "deliver_verdict"})
+
+
+def menu(archive, chat=None, *, private=False, admin=False, prompt_admin=False):
     items = {"start": PUBLIC["start"]}
-    if private or (chat is not None and chat == social.group()):
+    if social.group() and (private or chat == social.group()):
         from services import jarvis_style
         items["jarvis_me"] = "Настройки общения с Джарвисом · on, off, reset"
         if jarvis_style.active(social.group()):
@@ -151,15 +160,23 @@ def menu(archive, chat=None, *, private=False, admin=False):
                 "jarvis_wallet": "Баланс и история жетонов Джарвиса",
                 "jarvis_pet": "Пиксель · питомец Джарвиса",
             })
+    if not private:
+        # Consent can be withdrawn after the pilot moves or games are disabled.
+        items["unquote"] = "Убрать свою цитату · все свои с подтверждением"
     if chat is not None and chat == archive and any(enabled(k) for k in ("WHO", "FLASHBACKS", "LORE")):
         items["quote"] = "Разрешить свою фразу для игр · ответом"
-        items["unquote"] = "Убрать свою цитату · все свои с подтверждением"
         if enabled("WHO"):
             items["who"] = "Кто написал эту цитату?"
         if enabled("LORE"):
             items.update(LORE)
+    if admin:
+        items["tools"] = ADMIN["tools"]
+    if private and prompt_admin:
+        items.update(PROMPT)
     if private and admin:
         items.update(TOOLS)
+        if social.active(social.group()):
+            items["jarvis_state"] = "Настроение и отношения Джарвиса"
         if enabled("HUMOR") and social.active(social.group()):
             items["humor"] = "Какие шутки зашли за неделю"
     items.update(PUBLIC)
@@ -168,10 +185,45 @@ def menu(archive, chat=None, *, private=False, admin=False):
     if admin:
         items.update(ADMIN)
         items.update(OPERATIONS)
-    return [BotCommand(command=k, description=v) for k, v in items.items()]
+    skip = GROUP_SHORTCUTS if private else PRIVATE_SHORTCUTS
+    return [BotCommand(command=k, description=v) for k, v in items.items() if k not in skip]
 
 
-def menus(archive):
+def admin_guide(private):
+    sections = [
+        ("Память", "memory mem memory_refresh memory_pin memory_unpin memory_clear"),
+        ("Записи и источники", "mem_show mem_fix mem_forget mem_run mem_lore mem_pin"),
+        ("Обеты", "vow vow_emoji vow_off"),
+        ("Диагностика", "trace ai_stats metrics"),
+        ("Рейд", "pudge_help pudge_status pudge_stop pudge_hit pudge_finish pudge_day pudge_summary"),
+        ("Управление", "admin givechar stocks_update regen_questions wordle_test"),
+    ]
+    if private:
+        sections.append(("Запуск и тесты рейда", "pudge_start pudge_intro_test pudge_merchant_test pudge_regen_test"))
+        details = ["features", "budget", "jarvis_debug"]
+        if social.active(social.group()):
+            details.append("jarvis_state")
+            if enabled("HUMOR"):
+                details.append("humor")
+        sections.append(("Джарвис", " ".join(details)))
+    else:
+        sections.append(("Обзор чата", "sho_tam_novogo analitika"))
+    text = ["<b>Инструменты администратора</b>",
+            "В личке память и обеты относятся к основной группе. "
+            "Для другой группы введи команду прямо в ней.",
+            "В меню группы — управление рейдом, в личке — правка памяти, обеты и запуск рейда."]
+    for title, commands in sections:
+        # Copyable examples, never one-tap destructive actions.
+        text.append(f"<b>{title}</b>\n" + "  ".join(f"<code>/{k}</code>" for k in commands.split()))
+    text.append("Примеры\n<code>/mem_show 12</code> — источники записи\n"
+                "<code>/mem_fix 12 новый текст</code> — исправление\n"
+                "<code>/memory_pin к2</code> — закрепить второго кандидата")
+    if not private:
+        text.append("Открой /tools в личке для диагностики Джарвиса и тестов рейда.")
+    return "\n\n".join(text)
+
+
+def menus(archive, prompt_admins=()):
     yield BotCommandScopeDefault(), menu(archive)
     yield BotCommandScopeAllPrivateChats(), menu(archive, private=True)
     chats = set(Settings.CHAT_IDS.values()) | {archive, social.group()}
@@ -179,14 +231,34 @@ def menus(archive):
         yield BotCommandScopeChat(chat_id=chat), menu(archive, chat)
         for uid in Settings.ADMIN_IDS:
             yield BotCommandScopeChatMember(chat_id=chat, user_id=uid), menu(archive, chat, admin=True)
-    for uid in Settings.ADMIN_IDS:
-        yield BotCommandScopeChat(chat_id=uid), menu(archive, private=True, admin=True)
+    for uid in sorted(set(Settings.ADMIN_IDS) | set(prompt_admins)):
+        if uid > 0:
+            yield BotCommandScopeChat(chat_id=uid), menu(
+                archive, private=True, admin=uid in Settings.ADMIN_IDS, prompt_admin=uid in prompt_admins)
 
 
-async def register_commands(bot, archive):
-    for scope, commands in menus(archive):
+async def refresh_private_menu(bot, uid, prompt_admin):
+    if uid <= 0:
+        return
+    scope = BotCommandScopeChat(chat_id=uid)
+    try:
+        if uid not in Settings.ADMIN_IDS and not prompt_admin:
+            await bot.delete_my_commands(scope=scope)
+        else:
+            await bot.set_my_commands(menu(None, private=True, admin=uid in Settings.ADMIN_IDS,
+                                           prompt_admin=prompt_admin), scope=scope)
+    except Exception:
+        log.warning("Could not refresh private command menu", exc_info=True)
+
+
+async def register_commands(bot, archive, prompt_admins=()):
+    failed = 0
+    for scope, commands in menus(archive, prompt_admins):
         try:
+            if len(commands) > 100:
+                raise ValueError("Telegram menu exceeds 100 commands")
             await bot.set_my_commands(commands, scope=scope)
         except Exception as error:
+            failed += 1
             log.warning("Could not register %s menu (%d commands): %s", scope.type, len(commands), error)
-    log.info("Bot commands registered")
+    log.info("Bot menu registration completed, failures=%d", failed)
