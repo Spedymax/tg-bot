@@ -184,7 +184,11 @@ class JarvisSprint:
                                   (models or "Нет трассировок") + "\n" + flags)
         if m.text.startswith("/features"):
             if self.autonomy:
-                flags += "\n" + await self.autonomy.usage()
+                try:
+                    flags += "\n" + await self.autonomy.usage()
+                except Exception:
+                    log.warning("Initiative diagnostics unavailable", exc_info=True)
+                    flags += "\nИстория инициатив временно недоступна."
             elif enabled("AUTONOMY"):
                 flags += "\nФоновая жизнь не запущена. Проверь LIFE, DIRECTOR и группу."
             return await m.answer(flags)
@@ -382,10 +386,13 @@ class JarvisSprint:
             return False
         if jarvis_personality.active(m.chat.id) and personality_mode() == "inject":
             if await self.sql(jarvis_personality.PAUSE, (m.chat.id, target[1])):
+                if self.autonomy:
+                    await self.autonomy.skip("author")
                 return False
         cooldown = (CLAIM, (m.chat.id, "flash", 86400))
         if self.autonomy:
-            if not await self.autonomy.permit(m.chat.id, "flash", cooldown=cooldown, trigger=m.message_id):
+            reservation = await self.autonomy.permit(m.chat.id, "flash", cooldown=cooldown, trigger=m.message_id)
+            if not reservation:
                 return False
         else:
             if not await jarvis_timing.still_current(self.sql, m.chat.id, m.message_id):
@@ -398,13 +405,19 @@ class JarvisSprint:
             "ORDER BY timestamp DESC,id DESC LIMIT 1)=%s RETURNING message_id",
             (m.chat.id, target[0], target[3], m.chat.id, m.message_id))
         if not claimed:
+            if self.autonomy:
+                await self.autonomy.finish(reservation, "cancelled")
+                await self.autonomy.skip("quote")
             return False
         line = random.choice((
             "Продлеваем на второй сезон? 🍿",
             "А ведь пилотная серия была документальной.",
             "Я надеялся, что авторы закрыли эту сюжетную линию. Зря.",
         )) if legend else "Кажется, я уже видел эту серию 👀"
-        await m.answer(line,
-                       reply_parameters=ReplyParameters(message_id=target[0],
-                                                        allow_sending_without_reply=False))
+        request = m.answer(line, reply_parameters=ReplyParameters(
+            message_id=target[0], allow_sending_without_reply=False))
+        if self.autonomy:
+            await self.autonomy.deliver(reservation, request)
+        else:
+            await request
         return True

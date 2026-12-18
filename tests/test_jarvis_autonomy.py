@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from handlers.life_handlers import LifeHandlers
-from services.jarvis_autonomy import Autonomy, CLAIM, SEEN, edition, suitable
+from services.jarvis_autonomy import Autonomy, CLAIM, SEEN, FINISH, SKIP, describe, edition, suitable
 from services.jarvis_life import KYIV
 from services.jarvis_player import Profile
 from services.jarvis_economy import reserve
@@ -20,7 +20,10 @@ def auto(monkeypatch):
     director = SimpleNamespace(chat=-11, allow=AsyncMock(return_value=True))
     handler = SimpleNamespace(sql=AsyncMock(), director=director, player=None, economy=None,
                               case_payload=LifeHandlers.case_payload)
-    return Autonomy(AsyncMock(), handler, -11, lambda chat: False)
+    service = Autonomy(AsyncMock(), handler, -11, lambda chat: False)
+    service.skip = AsyncMock(return_value=None)
+    service.finish = AsyncMock()
+    return service
 
 
 def test_lull():
@@ -42,6 +45,7 @@ async def test_auto_case(auto):
     kwargs = auto.bot.send_message.await_args.kwargs
     assert len(kwargs["reply_markup"].inline_keyboard) == 3 and kwargs["disable_notification"]
     auto.bot.send_message.assert_awaited_once()
+    auto.finish.assert_awaited_once_with(1, "sent")
 
 
 @pytest.mark.asyncio
@@ -99,6 +103,7 @@ async def test_failed_send_no_retry(auto):
     auto.sql.side_effect = [[], ACTIVE, ACTIVE, [(1,)], [({}, False)]]
     await auto.tick(DAY)
     await auto.tick(DAY + timedelta(minutes=10))
+    auto.finish.assert_awaited_once_with(1, "unknown")
     auto.bot.send_message.assert_awaited_once()
 
 
@@ -172,3 +177,36 @@ async def test_prophecy_does_not_spend_quota_on_changed_chat(auto, monkeypatch):
     assert initial is not None
     assert not await auto.permit(-11, "prophecy", initial=initial)
     assert all(call.args[0] != CLAIM for call in auto.sql.await_args_list)
+
+
+def test_report_midnight_and_unknown():
+    t = DAY.replace(hour=21, minute=59)
+    report = describe(t, t, None, "case", "reserved", "few", DAY)
+    assert "19.12 09:00" in report and "зарезервирован" in report and "мало реплик" in report
+    report = describe(t + timedelta(minutes=3), t, None, "case", "reserved", None, None)
+    assert "исход неизвестен" in report
+    report = describe(t, t, DAY, "flash", "sent", None, None)
+    assert "19.12 14:00" in report and "2/2" in report and "подтвердил" in report
+    assert "сейчас" in describe(DAY, None, None, None, None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_delivery_matches_original_reservation(auto):
+    service = Autonomy(auto.bot, auto.handler, -11, auto.busy)
+    await service.skip("changed")
+    service.sql.assert_awaited_with(SKIP, (-11, "changed"))
+    await service.deliver(DAY, auto.bot.send_message(-11, "hello"))
+    service.sql.assert_awaited_with(FINISH, ("sent", -11, DAY))
+    auto.bot.send_message.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        await service.deliver(DAY, auto.bot.send_message(-11, "hello"))
+    service.sql.assert_awaited_with(FINISH, ("unknown", -11, DAY))
+    assert auto.bot.send_message.await_count == 2
+
+
+def test_skip_explains_block_and_rounding_respects_quiet_hours():
+    now = DAY.replace(hour=20)
+    last = DAY.replace(hour=17, minute=59, second=5)
+    assert "19.12 09:00" in describe(now, last, None, "case", "unknown", None, None)
+    result = describe(now, last, None, "flash", "cancelled", "changed", now)
+    assert "отменено" in result and "новая реплика" in result

@@ -712,6 +712,8 @@ class DailyProphecyHandlers:
                     return
             roster = await self._get_roster(chat_id)
             if not roster:
+                if self.autonomy:
+                    await self.autonomy.skip("empty")
                 logger.info("DailyProphecy: empty roster, skipping")
                 return
 
@@ -724,6 +726,8 @@ class DailyProphecyHandlers:
                 per_person.append((user_id, name, text))
 
             if not any_activity:
+                if self.autonomy:
+                    await self.autonomy.skip("empty")
                 logger.info(f"DailyProphecy: nobody said anything yesterday, skipping chat={chat_id}")
                 return
 
@@ -744,14 +748,21 @@ class DailyProphecyHandlers:
             )
 
             if not prophecies:
+                if self.autonomy:
+                    await self.autonomy.skip("error")
                 logger.error("DailyProphecy: could not parse any prophecy, skipping post")
                 return
 
-            if self.autonomy and not await self.autonomy.permit(chat_id, "prophecy", initial=initial):
-                return
-            await self.bot.send_message(
-                chat_id, self._build_message(scene, prophecies), parse_mode='HTML', disable_notification=True,
-            )
+            text = self._build_message(scene, prophecies)
+            if self.autonomy:
+                reservation = await self.autonomy.permit(chat_id, "prophecy", initial=initial)
+                if not reservation:
+                    return
+            request = self.bot.send_message(chat_id, text, parse_mode='HTML', disable_notification=True)
+            if self.autonomy:
+                await self.autonomy.deliver(reservation, request)
+            else:
+                await request
 
             await self.db.execute_query(
                 "INSERT INTO daily_prophecies "
