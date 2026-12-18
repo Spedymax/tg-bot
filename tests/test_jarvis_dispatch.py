@@ -1,5 +1,7 @@
 """Feed Telegram-shaped updates through both routers without network access."""
-from unittest.mock import AsyncMock, Mock
+import asyncio
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock, MagicMock
 
 import pytest
 from aiogram import Bot, Dispatcher, Router
@@ -43,6 +45,9 @@ def dispatch(monkeypatch):
     h._maybe_react = AsyncMock()
     h._register()
     dp = Dispatcher()
+    h.bot = bot
+    h._bot_username = "jarvis_bot"
+    dp.message.outer_middleware(h.sprint.turns.observer(NS(id=bot.id, username=h._bot_username)))
     dp.include_router(h.sprint.router)
     dp.include_router(h.router)
 
@@ -179,3 +184,83 @@ async def test_onthisday_only_replies_to_same_chat_original(dispatch):
     assert sent[0].reply_parameters.allow_sending_without_reply is False
     assert "fingerprint" not in sent[0].text
     h._maybe_react.assert_not_called()
+
+
+def tagged(mid, actor, prefix, username, suffix, reply=None):
+    data = incoming(mid, actor, prefix + username + suffix, reply=reply)
+    data["entities"] = [dict(type="mention", offset=len(prefix.encode("utf-16-le")) // 2,
+                             length=len(username))]
+    return data
+
+
+@pytest.mark.asyncio
+async def test_direct_question_during_pending_flashback(dispatch, monkeypatch):
+    from handlers import jarvis_sprint, moltbot_handlers as molt
+    feed, sql, h = dispatch
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def wait(seconds):
+        assert seconds == 8
+        entered.set()
+        await finish.wait()
+
+    monkeypatch.setattr(jarvis_sprint, "sleep", wait)
+    monkeypatch.setattr(molt.ChatActionSender, "typing", MagicMock())
+    monkeypatch.setattr(molt.llm_trace, "link_reply", AsyncMock())
+    h.db = AsyncMock()
+    h._active_danetka = {}
+    h._photo_context = {}
+    h._record_text_feedback = AsyncMock()
+    h._build_reply_context = AsyncMock(return_value="")
+    h._augment_with_links = AsyncMock(side_effect=lambda m, text: text)
+    h._build_thread_first_history = AsyncMock(return_value=[])
+    h._ask_moltbot_routed = AsyncMock(return_value="Отвечаю по делу")
+    h._store_bot_reply = AsyncMock()
+    sql.side_effect = [[(ROWS[0][3],)], ROWS]
+    pending = asyncio.create_task(feed(incoming(60, 1, ROWS[0][3])))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        direct = tagged(61, 2, "😈 ", "@Jarvis_Bot", " без шуток, поможешь?")
+        sent = await asyncio.wait_for(feed(direct), 2)
+        assert len(sent) == 1 and sent[0].reply_parameters.message_id == 61
+        assert h._ask_moltbot_routed.await_args.kwargs["actor_id"] == 2
+        assert h._ask_moltbot_routed.await_args.args[1] == "😈  без шуток, поможешь?"
+        parent = incoming(62, h.bot.id, "Отвечаю по делу")
+        parent["from"]["is_bot"] = True
+        sent = await feed(tagged(63, 3, "А ", "@friend", " как помочь?", parent))
+        assert len(sent) == 2 and sent[1].reply_parameters.message_id == 63
+        assert h._ask_moltbot_routed.await_args.kwargs["actor_id"] == 3
+        assert "@friend" in h._ask_moltbot_routed.await_args.args[1]
+        assert h._store_user_message.await_count == 3
+    finally:
+        finish.set()
+        await pending
+    assert not h.sprint.turns.answering(PILOT)
+    assert h._ask_moltbot_routed.await_count == 2
+    assert sql.await_count == 2
+    h._maybe_react.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_turns_do_not_block_other_chats_and_release_on_failure():
+    from aiogram.types import Message
+    from services.jarvis_timing import Turns
+    turns = Turns()
+    observe = turns.observer(NS(id=100, username="jarvis_bot"))
+    direct = Message.model_validate(tagged(51, 2, "😈 ", "@jarvis_bot", " помоги"))
+    command = Message.model_validate(incoming(52, 3, "/events"))
+
+    async def failing_handler(event, data):
+        assert turns.answering(PILOT)
+        assert not turns.current(PILOT, 50)
+        assert turns.current(PILOT - 1, 50)
+        await observe(AsyncMock(), command, {})
+        assert not turns.current(PILOT, 52)
+        raise TimeoutError
+
+    with pytest.raises(TimeoutError):
+        await observe(failing_handler, direct, {})
+    assert not turns.answering(PILOT)
+    await observe(AsyncMock(), Message.model_validate(incoming(53, 1, "Новый разговор")), {})
+    assert turns.current(PILOT, 53)
+    assert not turns.current(PILOT, 50)

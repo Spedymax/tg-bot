@@ -246,7 +246,9 @@ async def test_reaction_drops_when_chat_moves_during_generation(monkeypatch):
     h = object.__new__(MoltbotHandlers)
     h.db = AsyncMock()
     h.bot = AsyncMock()
-    h.db.execute_query_strict.return_value = [(51, 'без рофлов'), (50, 'ну погнали')]
+    monkeypatch.setattr(molt.jarvis_timing, "sleep", AsyncMock())
+    h.db.execute_query_strict.side_effect = [
+        [(50, 'ну погнали')], [(51, 'без рофлов'), (50, 'ну погнали')]]
     h._reaction_gate = lambda *_: None
     h._get_recent_group_messages = AsyncMock(return_value=['ну давай'])
     h._traced_attempt = AsyncMock(return_value={'choices': [{'message': {'content': '😂'}}]})
@@ -257,7 +259,7 @@ async def test_reaction_drops_when_chat_moves_during_generation(monkeypatch):
     monkeypatch.setattr(AIBudgetService, 'allow_background', AsyncMock(return_value=True))
     await h._maybe_react(message('ну погнали'))
     h._traced_attempt.assert_awaited_once()
-    h.db.execute_query_strict.assert_awaited_once()
+    assert h.db.execute_query_strict.await_count == 2
     h.bot.set_message_reaction.assert_not_awaited()
 
 
@@ -443,3 +445,74 @@ async def test_origin_recognises_missing_reply_but_not_unrelated_error(monkeypat
     assert m.answer.await_args.args[0] == "Оригинал недоступен."
     with pytest.raises(TelegramBadRequest):
         await h.archive(m)
+
+
+@pytest.mark.asyncio
+async def test_short_burst_skips_model_and_serious_context(monkeypatch):
+    from services import jarvis_timing as timing
+    h = object.__new__(MoltbotHandlers)
+    h.db = AsyncMock()
+    h.sprint = JarvisSprint(h.db)
+    h._reaction_gate = lambda *_: None
+    h._traced_attempt = AsyncMock()
+    h._get_recent_group_messages = AsyncMock()
+    monkeypatch.setattr(Settings, "OPENROUTER_API_KEY", "test")
+    monkeypatch.setenv("JARVIS_SOCIAL_GATE", "1")
+    m = message("давай так")
+    chat = m.chat.id
+    turns = h.sprint.turns
+    turns.latest[chat] = m.message_id
+
+    async def continued(seconds):
+        assert seconds == 3
+        turns.latest[chat] = 51
+
+    monkeypatch.setattr(timing, "sleep", continued)
+    await h._maybe_react(m)
+    h.db.execute_query_strict.assert_not_called()
+    monkeypatch.setattr(timing, "sleep", AsyncMock())
+    m.message_id = 51
+    h.db.execute_query_strict.return_value = [(51, m.text), (50, "без рофлов, нужна помощь")]
+    await h._maybe_react(m)
+    h.db.execute_query_strict.assert_awaited_once()
+    h._get_recent_group_messages.assert_not_called()
+    h._traced_attempt.assert_not_called()
+    assert not h._react_option_allowed(message("без шуток, нужна помощь"))
+    assert timing.hold_reason(["ща поясню"]) == "unfinished"
+
+
+@pytest.mark.asyncio
+async def test_current_reaction_after_pause(monkeypatch):
+    from handlers import moltbot_handlers as molt
+    h = object.__new__(MoltbotHandlers)
+    h.db, h.bot = AsyncMock(), AsyncMock()
+    h.sprint = JarvisSprint(h.db)
+    h._last_reaction_time = {}
+    h._get_recent_group_messages = AsyncMock(return_value=[])
+    h._traced_attempt = AsyncMock(return_value={"choices": [{"message": {
+        "content": '{"action": "react", "emoji": "🏆"}'}}]})
+    monkeypatch.setenv("JARVIS_SOCIAL_GATE", "1")
+    monkeypatch.setenv("JARVIS_REACTIONS", "1")
+    monkeypatch.setattr(Settings, "OPENROUTER_API_KEY", "test")
+    monkeypatch.setattr(molt.jarvis_timing, "sleep", AsyncMock())
+    monkeypatch.setattr(molt.llm_trace, "persist_in_background", lambda *_: None)
+    m = message("Я выиграл турнир по выносу мусора")
+    h.db.execute_query_strict.return_value = [(m.message_id, m.text)]
+    await h._maybe_react(m)
+    molt.jarvis_timing.sleep.assert_awaited_once_with(3)
+    h._traced_attempt.assert_awaited_once()
+    h.bot.set_message_reaction.assert_awaited_once()
+    assert h.bot.set_message_reaction.await_args.kwargs["message_id"] == m.message_id
+
+
+@pytest.mark.asyncio
+async def test_caption_with_astral_emoji_and_two_mentions():
+    from aiogram.types import MessageEntity
+    h = object.__new__(MoltbotHandlers)
+    h._bot_username = "jarvis_bot"
+    m = message("")
+    m.caption = "😈 @friend 📸 @Jarvis_bot глянь"
+    m.caption_entities = [MessageEntity(type="mention", offset=3, length=7),
+                          MessageEntity(type="mention", offset=14, length=11)]
+    assert await h._is_bot_mentioned_in_caption(m)
+    assert await h._extract_caption_text(m) == "😈 @friend 📸  глянь"

@@ -111,6 +111,8 @@ async def _main():
     # Pre-populate bot_id so court filters work from first message
     me = await bot.get_me()
     court_h._bot_id = me.id
+    moltbot_h._bot_username = me.username
+    dp.message.outer_middleware(moltbot_h.sprint.turns.observer(me))
     # Re-arm/resolve any court games left waiting on a human before this restart
     asyncio.create_task(court_h.recover_pending_games())
     weekly_highlight_h = WeeklyHighlightHandlers(bot, db_manager)
@@ -177,7 +179,8 @@ async def _main():
                 suitable_group = False
             if life_h.director and group() == quote_chat() == chat and suitable_group:
                 def busy(chat_id):
-                    return (emoji_only(chat_id) or chat_id in moltbot_h._active_danetka
+                    return (emoji_only(chat_id) or moltbot_h.sprint.turns.answering(chat_id)
+                            or chat_id in moltbot_h._active_danetka
                             or (boss_h.svc.riddle_active and boss_h.svc.event_chat_id == chat_id))
 
                 autonomy = Autonomy(bot, life_h, chat, busy)

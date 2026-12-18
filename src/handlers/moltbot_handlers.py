@@ -480,58 +480,20 @@ class MoltbotHandlers:
         return f"[{sender} отвечает на сообщение {author} {ts}: {content}]"
 
     async def _is_bot_mentioned(self, message) -> bool:
-        """Return True if @ggallmute2_bot appears in message entities."""
-        if not message.entities or not message.text:
-            return False
-        bot_username = (await self._get_bot_username()).lower()
-        for entity in message.entities:
-            if entity.type == 'mention':
-                name = message.text[entity.offset:entity.offset + entity.length].lstrip('@').lower()
-                if name == bot_username:
-                    return True
-        return False
+        return bool(message.entities and jarvis_timing.mention_spans(
+            message.text, message.entities, await self._get_bot_username()))
 
     async def _is_bot_mentioned_in_caption(self, message) -> bool:
-        """Return True if @botname appears in photo/video caption entities."""
-        if not message.caption_entities or not message.caption:
-            return False
-        bot_username = (await self._get_bot_username()).lower()
-        for entity in message.caption_entities:
-            if entity.type == 'mention':
-                name = message.caption[entity.offset:entity.offset + entity.length].lstrip('@').lower()
-                if name == bot_username:
-                    return True
-        return False
+        return bool(message.caption_entities and jarvis_timing.mention_spans(
+            message.caption, message.caption_entities, await self._get_bot_username()))
 
     async def _extract_user_text(self, message) -> str:
-        """Strip @botname mention(s) from message text."""
-        text = message.text or ""
-        bot_username = (await self._get_bot_username()).lower()
-        parts = []
-        last = 0
-        for entity in sorted(message.entities or [], key=lambda e: e.offset):
-            if entity.type == 'mention':
-                name = text[entity.offset:entity.offset + entity.length].lstrip('@').lower()
-                if name == bot_username:
-                    parts.append(text[last:entity.offset])
-                    last = entity.offset + entity.length
-        parts.append(text[last:])
-        return "".join(parts).strip()
+        return jarvis_timing.without_mentions(
+            message.text or "", message.entities, await self._get_bot_username())
 
     async def _extract_caption_text(self, message) -> str:
-        """Strip @botname mention(s) from photo caption."""
-        text = message.caption or ""
-        bot_username = (await self._get_bot_username()).lower()
-        parts = []
-        last = 0
-        for entity in sorted(message.caption_entities or [], key=lambda e: e.offset):
-            if entity.type == 'mention':
-                name = text[entity.offset:entity.offset + entity.length].lstrip('@').lower()
-                if name == bot_username:
-                    parts.append(text[last:entity.offset])
-                    last = entity.offset + entity.length
-        parts.append(text[last:])
-        return "".join(parts).strip()
+        return jarvis_timing.without_mentions(
+            message.caption or "", message.caption_entities, await self._get_bot_username())
 
     def _init_gemini(self):
         """Initialize Gemini model for image analysis."""
@@ -1053,7 +1015,7 @@ class MoltbotHandlers:
         try:
             history = await self._get_recent_group_messages(chat_id, limit=50)
 
-            if enabled("SOCIAL_GATE") and any(SocialDecisionService.quiet(t) for t in history[-5:]):
+            if enabled("SOCIAL_GATE") and jarvis_timing.hold_reason(history[-8:][::-1]):
                 return
             context_prefix = ""
             if history:
@@ -2466,6 +2428,8 @@ class MoltbotHandlers:
         if not text or message.caption or message.photo or message.animation or message.voice \
                 or message.audio or message.video_note or message.sticker:
             return False
+        if jarvis_timing.hold_reason([text]) in ("sensitive", "unfinished"):
+            return False
         return len(text) <= REACT_REPLY_MAX_CHARS and "?" not in text and "http" not in text
 
     def _reaction_from_reply(self, reply: str | None) -> str | None:
@@ -2535,14 +2499,26 @@ class MoltbotHandlers:
         skip = self._reaction_gate(chat_id, text, now)
         if skip or not Settings.OPENROUTER_API_KEY:
             return
-        if enabled("SOCIAL_GATE") and jarvis_timing.hold_reason([text]):
-            return
+        gated = enabled("SOCIAL_GATE")
+        turns = getattr(getattr(self, "sprint", None), "turns", None)
+        if gated:
+            if jarvis_timing.hold_reason([text]):
+                return
+            try:
+                if not await jarvis_timing.reaction_ready(
+                        self.db.execute_query_strict, chat_id, message.message_id, turns):
+                    return
+            except Exception:
+                logger.warning("Cannot verify conversation before reaction", exc_info=True)
+                return
         if not await AIBudgetService(self.db).allow_background():
             return
 
         recent = self._last_used_emoji.get(chat_id, [])
         history = await self._get_recent_group_messages(chat_id, limit=6, exclude_message_id=message.message_id)
-        if enabled("SOCIAL_GATE") and any(SocialDecisionService.quiet(t) for t in history[-5:]):
+        if gated and (jarvis_timing.hold_reason([text, *reversed(history[-5:])])
+                      or (turns and not turns.current(chat_id, message.message_id))
+                      or self._reaction_gate(chat_id, text, datetime.now(timezone.utc))):
             return
         prompt = self._REACTION_PROMPT.format(
             history="\n".join(history[-5:]) or "(пусто)",
@@ -2563,8 +2539,9 @@ class MoltbotHandlers:
             llm_trace.apply_response(trace.attempts[-1] if trace.attempts else None, data)
             raw = data["choices"][0]["message"].get("content") or ""
             emoji = self._parse_reaction_decision(raw, recent)
-            if emoji and enabled("SOCIAL_GATE") and not await jarvis_timing.still_current(
-                    self.db.execute_query_strict, chat_id, message.message_id):
+            if emoji and gated and (not await jarvis_timing.still_current(
+                    self.db.execute_query_strict, chat_id, message.message_id)
+                    or (turns and not turns.current(chat_id, message.message_id))):
                 emoji = None
             if emoji:
                 await self.bot.set_message_reaction(
@@ -2903,9 +2880,14 @@ class MoltbotHandlers:
             m.entities and m.text and any(e.type == 'mention' for e in m.entities)
         )))
         async def handle_mention(message: Message):
+            mentioned = await self._is_bot_mentioned(message)
+            parent = message.reply_to_message
+            if (not mentioned and parent and parent.from_user and parent.from_user.id == self.bot.id
+                    and message.from_user and not message.from_user.is_bot and not message.pinned_message):
+                # A reply to Jarvis can mention a friend. Store and handle it exactly once.
+                return await handle_reply_to_bot(message)
             await self._store_user_message(message)
-            # Check actual bot mention asynchronously
-            if not await self._is_bot_mentioned(message):
+            if not mentioned:
                 return
             sender_name = self._resolve_sender_name(message.from_user)
             user_text = await self._extract_user_text(message)
@@ -3508,8 +3490,7 @@ class MoltbotHandlers:
                 return
 
             # Only handle replies to THIS bot
-            bot_info = await self.bot.get_me()
-            if message.reply_to_message.from_user.id != bot_info.id:
+            if message.reply_to_message.from_user.id != self.bot.id:
                 return
             await self._record_text_feedback(message)
             if await self._is_bot_mentioned(message):
@@ -3628,7 +3609,8 @@ class MoltbotHandlers:
                 except Exception:
                     logger.exception("Skipped flashback")
                     return
-            asyncio.create_task(self._maybe_react(message))
+            if self.sprint.turns.current(message.chat.id, message.message_id):
+                asyncio.create_task(self._maybe_react(message))
 
         @router.message(StateFilter(None), F.photo, F.func(lambda m: (
             m.caption_entities is not None

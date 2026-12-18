@@ -117,6 +117,7 @@ class JarvisSprint:
     def __init__(self, db):
         self.sql = db.execute_query_strict
         self.autonomy = None
+        self.turns = jarvis_timing.Turns()
         self.director = None
         self.budget = AIBudgetService(db)
         self.router = Router()
@@ -452,7 +453,7 @@ class JarvisSprint:
     async def flashback(self, m):
         if not enabled("FLASHBACKS") or not eligible(m) or m.reply_to_message or jarvis_timing.hold_reason([m.text]):
             return False
-        if emoji_only(m.chat.id):
+        if not self.turns.current(m.chat.id, m.message_id) or emoji_only(m.chat.id):
             return False
         recent = await self.sql(
             "SELECT message_text FROM messages WHERE chat_id=%s ORDER BY timestamp DESC LIMIT 5",
@@ -469,7 +470,7 @@ class JarvisSprint:
             return False
         # Wait only for a matching flashback, never for a direct request.
         await sleep(jarvis_timing.FLASH_WAIT)
-        if emoji_only(m.chat.id):
+        if not self.turns.current(m.chat.id, m.message_id) or emoji_only(m.chat.id):
             return False
         if jarvis_personality.active(m.chat.id) and personality_mode() == "inject":
             if await self.sql(jarvis_personality.PAUSE, (m.chat.id, target[1])):
@@ -491,7 +492,7 @@ class JarvisSprint:
             "AND fingerprint=md5(%s) AND (SELECT message_id FROM messages WHERE chat_id=%s "
             "ORDER BY timestamp DESC,id DESC LIMIT 1)=%s RETURNING message_id",
             (m.chat.id, target[0], target[3], m.chat.id, m.message_id))
-        if not claimed:
+        if not claimed or not self.turns.current(m.chat.id, m.message_id):
             if self.autonomy:
                 await self.autonomy.finish(reservation, "cancelled")
                 await self.autonomy.skip("quote")
