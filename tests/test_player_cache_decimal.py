@@ -10,11 +10,15 @@ from decimal import Decimal
 
 _src = os.path.join(os.path.dirname(__file__), '..', 'src')
 sys.path.insert(0, _src)
-for _mod_name in ('psycopg', 'psycopg_pool', 'psycopg.rows'):
-    sys.modules.setdefault(_mod_name, types.ModuleType(_mod_name))
-# db_manager only needs the names to exist at import time
-sys.modules['psycopg_pool'].AsyncConnectionPool = object
-sys.modules['psycopg'].AsyncConnection = object
+# Never override the driver used by other tests in the same process.
+try:
+    import psycopg
+    import psycopg_pool
+except ImportError:
+    for _mod_name in ('psycopg', 'psycopg_pool', 'psycopg.rows'):
+        sys.modules.setdefault(_mod_name, types.ModuleType(_mod_name))
+    vars(sys.modules['psycopg_pool']).setdefault('AsyncConnectionPool', object)
+    vars(sys.modules['psycopg']).setdefault('AsyncConnection', object)
 
 from models.player import Player
 from database.player_service import PlayerService

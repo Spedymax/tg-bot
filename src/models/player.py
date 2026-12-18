@@ -67,6 +67,16 @@ class Player:
     pet_ulta_oracle_preview: Optional[Dict[str, Any]] = None
     pet_death_pending_notify: bool = False
 
+    def __post_init__(self):
+        self.mark_account_saved()
+
+    def mark_account_saved(self):
+        # A Redis read constructs a fresh Player too. Never serialize this baseline.
+        self._account_snapshot = (
+            self.coins, self.miniapp_total_winnings or 0, tuple(self.items or ()),
+            tuple(self.statuetki or ()), tuple(self.player_stocks or ()),
+        )
+
     @classmethod
     def from_db_row(cls, row: tuple, column_names: List[str]) -> 'Player':
         """Create a Player instance from a database row"""
@@ -111,6 +121,7 @@ class Player:
     def to_db_dict(self) -> Dict[str, Any]:
         """Convert Player instance to a dictionary for database storage"""
         data = self.__dict__.copy()
+        data.pop("_account_snapshot", None)
         
         # Convert lists/dicts to JSON strings for database storage
         for field_name in ['items', 'characteristics', 'player_stocks', 'statuetki',

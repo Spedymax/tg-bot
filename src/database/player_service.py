@@ -176,6 +176,9 @@ class PlayerService:
                         return False
 
                     if exists:
+                        # PostgreSQL rechecks this predicate after a competing UPDATE.
+                        # Only slot winnings can change the balance without a conflict.
+                        coins, winnings, items, statues, stocks = player._account_snapshot
                         update_query = """
                             UPDATE pisunchik_data SET
                                 player_name = %s, pisunchik_size = %s,
@@ -196,6 +199,10 @@ class PlayerService:
                                 wordle_streak = %s, wordle_max_streak = %s, wordle_wins = %s,
                                 wordle_played = %s, wordle_last_played_date = %s
                             WHERE player_id = %s
+                              AND coins = %s + (COALESCE(miniapp_total_winnings, 0) - %s)::bigint
+                              AND COALESCE(items, '{}') = %s::text[]
+                              AND COALESCE(statuetki, '{}') = %s::text[]
+                              AND COALESCE(player_stocks, '{}') = %s::text[]
                             RETURNING coins, miniapp_daily_spins, miniapp_last_spin_date, miniapp_total_winnings
                         """
                         # A slot win can commit after this player was read. Preserve the
@@ -231,7 +238,7 @@ class PlayerService:
                             getattr(player, 'wordle_wins', 0),
                             getattr(player, 'wordle_played', 0),
                             getattr(player, 'wordle_last_played_date', None),
-                            player.player_id
+                            player.player_id, coins, winnings, list(items), list(statues), list(stocks)
                         ))
                         snapshot = await updated.fetchone()
                     else:
@@ -285,9 +292,14 @@ class PlayerService:
                             getattr(player, 'wordle_last_played_date', None),
                         ))
 
+                if exists and snapshot is None:
+                    logger.warning("Account changed during save for player %s", player.player_id)
+                    await self.remove_from_cache(player.player_id)
+                    return False
                 if exists and snapshot:
                     player.coins, player.miniapp_daily_spins, player.miniapp_last_spin_date, total = snapshot
                     player.miniapp_total_winnings = float(total or 0)
+                player.mark_account_saved()
                 await self._cache_player(player)
                 return True
 

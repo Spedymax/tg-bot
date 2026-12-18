@@ -128,3 +128,50 @@ async def test_bot_preserves_concurrent_slot_winnings():
     assert args[2:4] == (120, 50)
     assert "miniapp_daily_spins =" not in sql
     assert player.coins == 170 and player.miniapp_total_winnings == 100
+
+
+@pytest.mark.asyncio
+async def test_conflicting_account_save_invalidates_cache():
+    from database.player_service import PlayerService
+    from models.player import Player
+    db, conn = MagicMock(), MagicMock()
+    db.connection.return_value.__aenter__.return_value = conn
+    conn.execute = AsyncMock(side_effect=[
+        AsyncMock(fetchone=AsyncMock(return_value=(13,))),
+        AsyncMock(fetchone=AsyncMock(return_value=None)),
+    ])
+    players = PlayerService(db, redis=AsyncMock())
+    original = Player(13, "Test", coins=200, items=["one"])
+    player = players._deserialize_player(players._serialize_player(original))
+    player.add_item("two")
+    assert player.spend_coins(80)
+    assert not await players.save_player(player)
+    assert conn.execute.await_args.args[1][-5:] == (200, 0, ["one"], [], [])
+    players._redis.delete.assert_awaited_once_with("player:13")
+    players._redis.set.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_casino_commands_use_sender_and_same_status(monkeypatch):
+    from handlers.miniapp_handlers import MiniAppHandlers
+    from config.settings import Settings
+    monkeypatch.setattr(Settings, "CASINO_WEB_APP_URL", "https://example.org/miniapp/casino")
+    players = MagicMock()
+    players.db.execute_query_strict = AsyncMock(return_value=[(220, 2, 100, date.today())])
+    handler = MiniAppHandlers(None, players, None)
+    msg = MagicMock(text="/casino_app", sender_chat=None, reply=AsyncMock())
+    msg.from_user.id, msg.from_user.is_bot = 11, False
+    msg.chat.type = "group"
+    await handler.casino(msg)
+    players.db.execute_query_strict.assert_not_called()
+    msg.chat.type = "private"
+    await handler.casino(msg)
+    launch = msg.reply.await_args
+    button = launch.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert button.web_app.url == Settings.CASINO_WEB_APP_URL
+    msg.text, msg.chat.type = "/casino_status@testbot", "group"
+    await handler.casino(msg)
+    players.db.execute_query_strict.assert_awaited_with(slots.READ, (11,))
+    assert msg.reply.await_args.args == launch.args
+    assert "220" in launch.args[0] and "4 из 6" in launch.args[0]
+    assert msg.reply.await_args.kwargs["reply_markup"] is None
