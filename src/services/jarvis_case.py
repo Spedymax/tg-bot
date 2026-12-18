@@ -27,13 +27,18 @@ class Case:
     def truthful(self, guess):
         return [i for i, (who, positive) in enumerate(self.statements) if (who == guess) == positive]
 
+    @property
+    def rule(self):
+        return "Правду говорит ровно один." if self.truth_count == 1 else "Ровно двое говорят правду."
+
     def render(self):
-        rule = "Правду говорит ровно один." if self.truth_count == 1 else "Ровно двое говорят правду."
-        lines = [f"🔎 Дело дня · {self.day:%d.%m} · выдумка", self.question, "Виновник один. " + rule, ""]
+        lines = [f"🔎 Дело дня · {self.day:%d.%m} · выдумка", self.question, "",
+                 "Как играть", "Виновник один. " + self.rule,
+                 "Примерь вину на каждого по очереди и посчитай верные показания.", ""]
         for speaker, (who, positive) in enumerate(self.statements):
             person = "я" if speaker == who else self.names[who]
             lines.append(f"{self.names[speaker]} — «Это {'' if positive else 'не '}{person}».")
-        return "\n".join(lines + ["", "Выбери виновника. Результат увидишь только ты."])
+        return "\n".join(lines + ["", "Нажми на имя виновника. Результат увидишь только ты."])
 
     def verdict(self, guess):
         honest = self.truthful(guess)

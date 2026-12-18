@@ -13,6 +13,16 @@ from services.ai_budget import BudgetBlocked, enabled, key_guard, limit
 logger = logging.getLogger(__name__)
 
 
+# final_provider can be the upstream host (e.g. Alibaba), not the route.
+# Only count replies whose final route is known, including legacy direct calls.
+PERSONA_ROUTES = """WITH replies AS (
+    SELECT lower(coalesce(nullif(data->'attempts'->-1->>'provider',''),final_provider)) AS route
+    FROM llm_traces WHERE kind='persona' AND outcome='ok'
+      AND created_at > now()-interval '6 hours')
+    SELECT count(*), count(*) FILTER (WHERE route IN ('gemini','together'))
+    FROM replies WHERE route IN ('openrouter','gemini','together')"""
+
+
 class HealthMonitor:
     """Periodic self-health check that alerts admin on issues."""
 
@@ -156,13 +166,11 @@ class HealthMonitor:
         if errs and errs[0][0] >= 3 and errs[0][1] * 2 >= errs[0][0]:
             issues["persona_errors"] = f"Джарвис: {errs[0][1]} из {errs[0][0]} ответов за час с ошибкой/пустые"
 
-        fallback = await self.db.execute_query(
-            "SELECT COUNT(*), COUNT(*) FILTER (WHERE final_provider NOT ILIKE '%%xai%%' "
-            "AND final_provider NOT ILIKE '%%openrouter%%') "
-            "FROM llm_traces WHERE kind = 'persona' AND outcome = 'ok' AND created_at > NOW() - INTERVAL '6 hours'")
+        fallback = await self.db.execute_query(PERSONA_ROUTES)
         if fallback and fallback[0][0] >= 5 and fallback[0][1] * 2 >= fallback[0][0]:
-            issues["persona_fallback"] = (f"Джарвис: {fallback[0][1]} из {fallback[0][0]} ответов за 6 ч ушли "
-                                          "в фоллбэк (основной маршрут OpenRouter не отвечает)")
+            issues["persona_fallback"] = (
+                f"Джарвис: {fallback[0][1]} из {fallback[0][0]} ответов с известным маршрутом "
+                "за 6 ч прошли через резервный Gemini или Together. Проверь попытки OpenRouter.")
         return issues
 
     async def _check_openrouter_credits(self) -> dict[str, str]:

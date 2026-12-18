@@ -1,4 +1,5 @@
 """Fictional weekly arc backed by counts of Jarvis's own delivered replies."""
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -128,3 +129,21 @@ async def read(sql, chat, now=None):
     start = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
     rows = await sql(ACTIVITY, (chat, start, today + timedelta(days=1)))
     return Life(today, {day: (count, searches) for day, count, searches in rows})
+
+
+CARD_AUTHOR = "Джарвис · игра"
+SAVE_CARD = """INSERT INTO messages (chat_id, user_id, message_text, timestamp, name, message_id)
+    VALUES (%s, 0, %s, CURRENT_TIMESTAMP, %s, %s)
+    ON CONFLICT (chat_id, message_id) WHERE message_id IS NOT NULL DO NOTHING"""
+
+
+async def remember_card(sql, chat, sent):
+    """Keep delivered public game cards in reply chains, separate from persona votes."""
+    mid, text = getattr(sent, "message_id", None), getattr(sent, "text", None)
+    if not isinstance(mid, int) or not isinstance(text, str) or not text:
+        return
+    try:
+        await sql(SAVE_CARD, (chat, text, CARD_AUTHOR, mid))
+    except Exception:
+        # A failed history write must never repeat an already delivered post.
+        logging.getLogger(__name__).warning("Could not save Jarvis game card", exc_info=True)

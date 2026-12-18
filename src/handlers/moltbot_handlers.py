@@ -30,6 +30,7 @@ from services.persona_tools import WEB_SEARCH_TOOL
 from services.media_understanding import MediaUnderstanding
 from services.link_reader import links_block, extract_urls
 from services import memory_v2, jarvis_personality as social, jarvis_style, jarvis_timing, jarvis_voice
+from services import jarvis_grounding, jarvis_life
 
 # Bound to a single reply, including retries. No actor ID is added to provider prompts.
 _SOCIAL_TURN = contextvars.ContextVar("jarvis_social_turn", default=None)
@@ -1465,7 +1466,7 @@ class MoltbotHandlers:
     # Bot names used to identify assistant messages in history
     _BOT_NAMES = {
         "Кеша", "Иннокентий", "Лолита", "Ло", "Лола",
-        "Jarvis", "Джарвис", "MoltBot",
+        "Jarvis", "Джарвис", "MoltBot", jarvis_life.CARD_AUTHOR,
     }
 
     # ── Memory v2 ────────────────────────────────────────────────────────────
@@ -1739,6 +1740,9 @@ class MoltbotHandlers:
             identity = ""
         state = _social_state(chat_id)
         hint = state.hint(user_text) if state else ""
+        game = ""
+        if chat_id is not None and enabled("LIFE") and chat_id == social.group():
+            game = jarvis_grounding.hint(user_text, history, datetime.now(jarvis_life.KYIV).date())
         vow = self._vow_overlay(chat_id)
         repetition = self._repetition_hint(history)
         voice = (jarvis_voice.cue(state, user_text, history, blocked=bool(vow or repetition))
@@ -1753,7 +1757,7 @@ class MoltbotHandlers:
             history=history,
             sender_name=sender_name,
             user_text=user_text,
-            post_prompt="\n".join(p_ for p_ in (self._POST_PROMPT_BASE, repetition, hint, voice,
+            post_prompt="\n".join(p_ for p_ in (self._POST_PROMPT_BASE, game, repetition, hint, voice,
                                                  REACT_REPLY_HINT if _REACT_OPTION.get() else "") if p_),
             clock=self._clock_text(),
             overlay="\n\n".join(p_ for p_ in (self._persona_overlay(), vow) if p_),

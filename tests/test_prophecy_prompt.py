@@ -8,6 +8,7 @@ so what's worth asserting is that both actually reach the prompt.
 import asyncio
 import sys
 import types
+from unittest.mock import patch
 from pathlib import Path
 
 # Load the module straight from its path with a stubbed `handlers` package: importing it
@@ -19,16 +20,15 @@ sys.path.insert(0, str(_SRC))
 
 _pkg = types.ModuleType("handlers")
 _pkg.__path__ = [str(_SRC / "handlers")]
-sys.modules["handlers"] = _pkg
 _molt = types.ModuleType("handlers.moltbot_handlers")
 _molt.CHAT_LORE_PATH = "/dev/null"
-sys.modules["handlers.moltbot_handlers"] = _molt
 
 _spec = importlib.util.spec_from_file_location(
     "handlers.daily_prophecy_handlers", _SRC / "handlers" / "daily_prophecy_handlers.py"
 )
 _mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
+with patch.dict(sys.modules, {"handlers": _pkg, "handlers.moltbot_handlers": _molt}):
+    _spec.loader.exec_module(_mod)
 
 DailyProphecyHandlers = _mod.DailyProphecyHandlers
 LIFE_DOMAINS = _mod.LIFE_DOMAINS

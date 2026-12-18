@@ -108,7 +108,9 @@ class LifeHandlers:
         day = datetime.now(life.KYIV).date()
         if self.autonomy:
             await self.autonomy.remember(m.chat.id, "case", day)
-        return await m.answer(**self.case_payload(day))
+        sent = await m.answer(**self.case_payload(day))
+        await life.remember_card(self.sql, m.chat.id, sent)
+        return sent
 
     @staticmethod
     def case_payload(day):
@@ -146,4 +148,6 @@ class LifeHandlers:
                     "/diary — вчерашняя запись · /dream — сон недели · /goal — цель месяца")
         if self.autonomy and (cmd != "/diary" or parts[1:] in ([], ["1"])):
             await self.autonomy.remember(m.chat.id, cmd[1:], state.today)
-        return await m.answer(text, parse_mode=None, protect_content=True)
+        sent = await m.answer(text, parse_mode=None, protect_content=True)
+        await life.remember_card(self.sql, m.chat.id, sent)
+        return sent

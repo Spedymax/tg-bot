@@ -301,7 +301,9 @@ class Autonomy:
                 payload = dict(text=text, parse_mode=None, protect_content=True)
             reservation = await self.claim(self.chat, kind, day, window.latest)
             if reservation:
-                await self.deliver(reservation, self.bot.send_message(self.chat, disable_notification=True, **payload))
+                sent = await self.deliver(reservation, self.bot.send_message(
+                    self.chat, disable_notification=True, **payload))
+                await life.remember_card(self.sql, self.chat, sent)
         except Exception:
             if not reservation:
                 await self.skip("error")
