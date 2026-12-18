@@ -16,6 +16,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParam
 
 from config.settings import Settings
 from services.vow_service import get_vow_service, EMOJI_ONLY
+from datetime import datetime, timezone
 from services.ai_budget import AIBudgetService, enabled, read_key, BudgetBlocked
 from services.social_decision import SocialDecisionService as Social
 from services.jarvis_personality import mode as personality_mode
@@ -193,19 +194,29 @@ class JarvisSprint:
                 flags += "\nФоновая жизнь не запущена. Проверь LIFE, DIRECTOR и группу."
             return await m.answer(flags)
         try:
-            report = await self.budget.report()
+            now = datetime.now(timezone.utc)
+            report = await self.budget.report(now)
         except Exception:
             log.exception("Budget report unavailable")
             return await m.answer("Нет данных бюджета. Проверь журнал и JARVIS_MONTHLY_USD.")
         try:
+            routed, details = await self.budget.breakdown(now)
+        except Exception:
+            log.warning("Budget breakdown unavailable", exc_info=True)
+            routed, details = None, "Разбивка по задачам недоступна."
+        try:
             usage = await read_key()
-            key = (usage.render() + f"\nКлюч минус журнал: ${usage.monthly-report.spent:+.2f}."
-                   + " Суммы могут пересекаться, складывать их нельзя.")
+            key = usage.render()
+            if routed is not None:
+                key += (f"\nКлюч минус OR в журнале ${usage.monthly-routed:+.2f}. "
+                        "Разница не атрибутирована. Суммы не складывать.")
         except BudgetBlocked:
             key = "Расход по ключу OpenRouter недоступен."
-        if enabled("KEY_GUARD") and enabled("ALLOW_GEMINI_MEDIA"):
-            key += "\nGemini для медиа оплачивается отдельно от OpenRouter."
-        await m.answer(report.render() + "\n" + key + "\n" + flags)
+        if not enabled("KEY_GUARD"):
+            key += "\nБлокировка по расходу ключа выключена."
+        if not enabled("KEY_GUARD") or enabled("ALLOW_GEMINI_MEDIA"):
+            key += "\nПрямые вызовы Gemini для медиа не входят в расход ключа."
+        await m.answer("\n".join((report.render(), details, key, flags)))
 
     async def confirm_withdrawal(self, m):
         key = (m.chat.id, m.from_user.id)

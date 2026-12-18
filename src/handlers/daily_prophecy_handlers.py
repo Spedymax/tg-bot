@@ -16,7 +16,7 @@ from config.settings import Settings
 from services.circuit_breaker import ollama_breaker, openrouter_breaker
 from handlers.moltbot_handlers import CHAT_LORE_PATH
 from services import llm_trace
-from services.ai_budget import BudgetBlocked, key_guard
+from services.ai_budget import AIBudgetService, BudgetBlocked, key_guard
 
 logger = logging.getLogger(__name__)
 
@@ -332,7 +332,8 @@ class DailyProphecyHandlers:
     async def _call_llm(self, system_prompt: str | None, user_prompt: str) -> str:
         """Gemini first, then OpenRouter, Ollama last (it lives on a desktop PC that is often off)."""
         import asyncio
-        if self._gemini:
+        cloud = await AIBudgetService(self.db).allow_background()
+        if cloud and self._gemini:
             try:
                 prompt = f"{system_prompt}\n\n{user_prompt}" if system_prompt else user_prompt
                 response = await llm_trace.call("prophecy", "gemini", "gemini", lambda: asyncio.to_thread(self._gemini.generate_content, prompt))
@@ -348,7 +349,7 @@ class DailyProphecyHandlers:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": user_prompt})
 
-        if Settings.OPENROUTER_API_KEY and openrouter_breaker.allow_request():
+        if cloud and Settings.OPENROUTER_API_KEY and openrouter_breaker.allow_request():
             try:
                 data = await llm_trace.call(
                     "prophecy", "openrouter", Settings.OPENROUTER_MODEL,

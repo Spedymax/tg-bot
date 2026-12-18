@@ -8,7 +8,7 @@ from html import escape
 import httpx
 
 from config.settings import Settings
-from services.ai_budget import BudgetBlocked, enabled, key_guard, limit
+from services.ai_budget import AIBudgetService, budget_band, BudgetBlocked, enabled, key_guard, limit
 
 logger = logging.getLogger(__name__)
 
@@ -86,16 +86,21 @@ class HealthMonitor:
         if new_errors > 10:
             issues.append(f"High DB connection errors since last check: {new_errors}")
 
+        # Do not consume the per-issue cooldown while delivery is suppressed.
+        if time.time() - self._last_alert_time <= self._alert_cooldown:
+            return
+        previous_alerts = self._ai_alerted.copy()
         issues.extend(await self._ai_issues())
 
         # Alert if issues found
-        if issues and (time.time() - self._last_alert_time > self._alert_cooldown):
+        if issues:
             self._last_alert_time = time.time()
             alert_text = "<b>Health Check Alert</b>\n\n" + "\n".join(escape(issue) for issue in issues)
             try:
                 await self.bot.send_message(Settings.ADMIN_IDS[0], alert_text)
                 logger.warning(f"Health alert sent: {issues}")
             except Exception as e:
+                self._ai_alerted = previous_alerts
                 logger.error(f"Failed to send health alert: {e}")
 
 
@@ -118,13 +123,24 @@ class HealthMonitor:
             try:
                 usage = await key_guard.snapshot()
                 ratio = usage.monthly / limit()
-                if ratio >= .75:
-                    band = next(n for n in (100, 95, 85, 75) if ratio >= n / 100)
+                band = budget_band(usage.monthly, limit())
+                if band:
                     found[f"budget_{band}"] = (
                         f"OpenRouter · весь ключ с резервами: {ratio:.0%} бюджета "
                         f"(${usage.monthly:.2f} из ${limit():.2f})")
             except (BudgetBlocked, ValueError):
                 found["budget_offline"] = "Не удалось проверить бюджет. Облачные вызовы приостановлены."
+        if enabled("BUDGET_GUARD"):
+            try:
+                report = await AIBudgetService(self.db).report()
+                band = budget_band(report.spent, report.cap)
+                if band:
+                    found[f"ledger_{band}"] = (
+                        f"Журнал ИИ · порог {band}% (${report.spent:.2f} из ${report.cap:.2f}). "
+                        f"Прогноз ${report.forecast:.2f}. Режим — {report.mode}.")
+            except Exception:
+                logger.warning("Budget ledger unavailable", exc_info=True)
+                found["ledger_offline"] = "Журнал расходов недоступен. Фоновые задачи ИИ на паузе."
         now = time.time()
         out = []
         for key, text in found.items():

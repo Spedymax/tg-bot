@@ -15,6 +15,7 @@ from apscheduler.triggers.cron import CronTrigger
 from config.settings import Settings
 from services.circuit_breaker import ollama_breaker
 from services import llm_trace
+from services.ai_budget import AIBudgetService
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ class WeeklyHighlightHandlers:
     async def _call_llm(self, system_prompt: str | None, user_prompt: str) -> str:
         """Gemini first, Ollama fallback — same shape as CourtService._call_llm."""
         import asyncio
-        if self._gemini:
+        if self._gemini and await AIBudgetService(self.db).allow_background():
             try:
                 prompt = f"{system_prompt}\n\n{user_prompt}" if system_prompt else user_prompt
                 response = await llm_trace.call("weekly_highlight", "gemini", "gemini", lambda: asyncio.to_thread(self._gemini.generate_content, prompt))

@@ -24,6 +24,23 @@ def limit():
     return value
 
 
+def budget_band(spent, cap):
+    return next((n for n in (100, 95, 85, 75) if spent >= cap * n / 100), 0)
+
+
+# Old memory and reaction attempts recorded the OpenRouter model as provider.
+ROUTE_COSTS = """
+    SELECT kind, COALESCE(a->>'provider' = 'openrouter' OR
+        (kind IN ('memory_extract','reaction') AND position('/' in a->>'provider') > 0),
+        false) AS routed,
+        SUM(COALESCE((a->>'cost_usd')::numeric,0)), COUNT(*),
+        COUNT(*) FILTER (WHERE COALESCE((a->>'cost_usd')::numeric,0)<=0)
+    FROM llm_traces CROSS JOIN LATERAL jsonb_array_elements(data->'attempts') a
+    WHERE created_at >= %s AND created_at <= %s
+    GROUP BY 1,2 ORDER BY 3 DESC,1,2
+"""
+
+
 @dataclass(frozen=True)
 class Report:
     spent: float
@@ -34,26 +51,26 @@ class Report:
 
     @property
     def mode(self):
-        ratio = self.spent / self.cap
-        if ratio >= 1:
+        band = budget_band(self.spent, self.cap)
+        if band >= 100:
             return "лимит достигнут"
-        if ratio >= .95:
-            return "пауза инициатив"
-        if ratio >= .85 and self.forecast > self.cap:
+        if band >= 95:
+            return "пауза фоновых задач"
+        if band >= 85 and self.forecast > self.cap:
             return "экономия"
-        return "внимание" if ratio >= .75 else "обычный"
+        return "внимание" if band >= 75 else "обычный"
 
     @property
     def pause_background(self):
-        return self.spent >= .95 * self.cap or (
-            self.spent >= .85 * self.cap and self.forecast > self.cap)
+        band = budget_band(self.spent, self.cap)
+        return band >= 95 or (band >= 85 and self.forecast > self.cap)
 
     def render(self):
         return (f"AI · текущий месяц UTC · все чаты\n"
                 f"Учтено ${self.spent:.2f} из ${self.cap:.2f} · прогноз ${self.forecast:.2f}\n"
                 f"Остаток по журналу ${max(0, self.cap-self.spent):.2f}\n"
                 f"Трассировок {self.calls}, без положительной цены {self.unpriced}\n"
-                f"Порог для инициатив — {self.mode}. Данные llm_traces могут быть неполными.")
+                f"Порог для фоновых задач — {self.mode}. Данные llm_traces могут быть неполными.")
 
 
 class AIBudgetService:
@@ -72,6 +89,23 @@ class AIBudgetService:
         days = calendar.monthrange(now.year, now.month)[1]
         elapsed = max(1, (now-start).total_seconds()/86400)
         return Report(float(cost), limit(), float(cost)*days/elapsed, count, unknown)
+
+    async def breakdown(self, now):
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        rows = await self.db.execute_query_strict(ROUTE_COSTS, (start, now))
+        labels = {"summary": "сводки", "persona": "ответы", "memory_extract": "память",
+                  "reaction": "реакции", "prophecy": "прогнозы", "media": "медиа",
+                  "weekly_highlight": "итоги недели", "trivia": "викторины"}
+        total = 0.0
+        lines = []
+        for kind, routed, cost, count, unknown in rows:
+            if routed:
+                total += float(cost)
+            route = "OR" if routed else "вне OR"
+            amount = f"${cost:.3f}" if cost else "—"
+            lines.append(f"{route} · {labels.get(kind, 'прочее')} {amount} · {count} / {unknown}")
+        title = f"OpenRouter (OR) в журнале ${total:.2f} · попыток / без положительной цены"
+        return total, "\n".join([title, *lines, "Прочерк не гарантирует бесплатный вызов."])
 
     async def allow_background(self):
         if not enabled("BUDGET_GUARD"):

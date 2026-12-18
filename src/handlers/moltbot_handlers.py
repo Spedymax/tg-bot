@@ -647,7 +647,9 @@ class MoltbotHandlers:
         """Store a photo/GIF/sticker/voice/video as «[Картинка: описание] подпись», so later turns
         and replies to Jarvis's answer about it still know what was in it."""
         try:
-            desc = await asyncio.wait_for(self._get_media().fragment(message), MEDIA_DESCRIBE_TIMEOUT)
+            desc = None
+            if await AIBudgetService(self.db).allow_background():
+                desc = await asyncio.wait_for(self._get_media().fragment(message), MEDIA_DESCRIBE_TIMEOUT)
         except asyncio.TimeoutError:
             logger.warning("MoltBot: media description timed out")
             desc = None
@@ -1121,7 +1123,10 @@ class MoltbotHandlers:
         Returns (ok, human-readable detail) for /memory_refresh.
         """
         try:
-            ok, detail = await self._rebuild_summary(chat_id)
+            if await AIBudgetService(self.db).allow_background():
+                ok, detail = await self._rebuild_summary(chat_id)
+            else:
+                ok, detail = False, "бюджет ИИ приостановил обновление сводки"
         except Exception as e:
             ok, detail = False, f"ошибка: {e}"
             logger.error(f"MoltBot: summary update failed: {e}")
@@ -1549,7 +1554,7 @@ class MoltbotHandlers:
         trace, token = llm_trace.begin("memory_extract", chat_id)
         try:
             rows = await store.pending_batch(chat_id, now)
-            if not rows:
+            if not rows or not await AIBudgetService(self.db).allow_background():
                 trace.finish("skip")
                 return stats
             stats["messages"] = len(rows)
@@ -1559,7 +1564,7 @@ class MoltbotHandlers:
                 messages=memory_v2.format_messages_for_extractor(
                     [(r[0], KNOWN_MEMBERS.get(r[4], r[1]), r[2], r[3]) for r in rows]),
             )
-            data = await self._traced_attempt(MEMORY_EXTRACTOR_MODEL, MEMORY_EXTRACTOR_MODEL, lambda: self._openrouter_post(
+            data = await self._traced_attempt("openrouter", MEMORY_EXTRACTOR_MODEL, lambda: self._openrouter_post(
                 {"model": MEMORY_EXTRACTOR_MODEL, "max_tokens": 6000, "temperature": 0.2,
                  "reasoning": {"effort": "low"},
                  "messages": [{"role": "user", "content": prompt}], **self._provider_ids(chat_id)},
@@ -2553,7 +2558,7 @@ class MoltbotHandlers:
         trace, token = llm_trace.begin("reaction", chat_id)
         emoji = None
         try:
-            data = await self._traced_attempt(REACTION_MODEL, REACTION_MODEL, lambda: self._openrouter_post(
+            data = await self._traced_attempt("openrouter", REACTION_MODEL, lambda: self._openrouter_post(
                 # GLM Flash can't disable reasoning; "minimal" keeps it ~1s and the
                 # budget has to cover the hidden reasoning tokens too.
                 {"model": REACTION_MODEL, "max_tokens": 1500, "temperature": 0.3,
