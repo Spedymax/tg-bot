@@ -320,9 +320,8 @@ class PersonalityService:
             from services import jarvis_voice, jarvis_growth
             if jarvis_voice.mode(group()) != "off":
                 try:
-                    window = await sql(jarvis_voice.WINDOW, (group(),)) if count else []
-                    review = await asyncio.to_thread(jarvis_growth.replay, window, jarvis_voice.approved())
-                    log.info("Jarvis V40: %s", review.report().replace("\n", " "))
+                    report = await jarvis_growth.overview(sql, group())
+                    log.info("Jarvis V40: %s", report.replace("\n", " "))
                 except Exception:
                     log.warning("Growth replay unavailable", exc_info=True)
 

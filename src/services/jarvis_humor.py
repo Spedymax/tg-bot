@@ -155,7 +155,7 @@ WHERE o.user_id>0 AND o.timestamp>=j.timestamp
 ORDER BY o.timestamp DESC,o.id DESC LIMIT 600"""
 
 
-def context_report(rows):
+def continued_targets(rows):
     from services import jarvis_personality as social, jarvis_style as style
     from services.jarvis_callbacks import FILLERS
 
@@ -175,6 +175,11 @@ def context_report(rows):
                 and any(len(w) >= 4 and w not in FILLERS and not social.LAUGH.search(w)
                         for w in set(reply) - set(original))):
             continued.add(target)
+    return nearby, continued
+
+
+def context_report(rows):
+    nearby, continued = continued_targets(rows)
     return (f"Наблюдение за 7 дней · возможных продолжений — {len(continued)}\n"
             f"Смех рядом без ответа — {len(nearby)}. Оба показателя вне голосования.")
 

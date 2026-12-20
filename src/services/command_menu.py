@@ -156,7 +156,7 @@ def menu(archive, chat=None, *, private=False, admin=False, prompt_admin=False):
         from services import jarvis_style
         items["jarvis_me"] = "Настройки общения с Джарвисом · on, off, reset"
         if jarvis_style.active(social.group()):
-            items["jarvis_me"] += " · style — словарь чата"
+            items["jarvis_me"] += " · style — словарь · style test — голосование в личке"
     if chat is not None and chat == social.group() and enabled("LIFE"):
         items.update(LIFE)
         if social.opinions_active(chat):

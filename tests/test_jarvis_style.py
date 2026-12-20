@@ -103,3 +103,30 @@ async def test_private_callback_report_rebuilds_after_removal(shadow, monkeypatc
     samples.pop()
     await handlers.personal(m)
     assert "«ранний доступ» · один разговор" in m.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_group_flag_and_private_ballot(shadow):
+    sql = AsyncMock(return_value=[(True,)])
+    service = PersonalityHandlers(NS(db=NS(execute_query_strict=sql)))
+    private = NS(type="private", id=42)
+    status = message(chat=private, text="/jarvis_me style")
+    await service.personal(status)
+    assert "включил администратор" in status.answer.await_args.args[0]
+    sql.reset_mock()
+    await service.personal(message(text="/jarvis_me style test"))
+    sql.assert_not_called()
+    ballot = message(chat=private, text="/jarvis_me@bot style test")
+    sql.return_value = [("unique", "121212", "")]
+    await service.personal(ballot)
+    card = ballot.answer.await_args.kwargs
+    assert card["protect_content"] and "1/6" in card["text"]
+    data = card["reply_markup"].inline_keyboard[0][1].callback_data
+    call = NS(message=NS(chat=private, edit_text=AsyncMock()), data=data, from_user=ballot.from_user,
+              answer=AsyncMock())
+    sql.return_value = [("unique", "121212", "2")]
+    await service.vote_style(call)
+    assert "2/6" in call.message.edit_text.await_args.kwargs["text"]
+    call.message.chat = NS(type="private", id=41)
+    await service.vote_style(call)
+    call.message.edit_text.assert_awaited_once()

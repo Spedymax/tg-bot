@@ -1,5 +1,7 @@
 """V40. Replay a bounded writing change locally. No generated replies, no writes."""
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, field
+import asyncio
 from datetime import timedelta
 from statistics import median
 
@@ -14,6 +16,7 @@ class Review:
     changed: int
     long: int
     typical: float
+    targets: tuple = field(default=(), repr=False)
 
     @property
     def enough(self):
@@ -43,6 +46,7 @@ def replay(rows, allowed):
     seen = set()
     lengths = []
     users, days = set(), set()
+    targets = []
     changed = long = 0
     for uid, sent, mid, reply, text in reversed(rows):
         if uid > 0 and style.usable(text):
@@ -69,5 +73,80 @@ def replay(rows, allowed):
         changed += 1
         users.add(actor)
         days.add(start.date())
-        long += int(len(style.WORDS.findall(text)) > 7)
-    return Review(len(lengths), len(users), len(days), changed, long, median(lengths) if lengths else 0)
+        is_long = len(style.WORDS.findall(text)) > 7
+        targets.append((mid, is_long))
+        long += int(is_long)
+    return Review(len(lengths), len(users), len(days), changed, long, median(lengths) if lengths else 0, tuple(targets))
+
+
+# Aggregate traces before joining multiple feedback channels. Never count a
+# user who left, or feedback recorded before their current membership began.
+FEEDBACK = """WITH costs AS (
+    SELECT chat_id,reply_message_id AS mid,
+           CASE WHEN count(cost_usd)=count(*) THEN sum(cost_usd) END AS cost
+    FROM llm_traces WHERE chat_id=%s AND kind='persona' AND reply_message_id=ANY(%s)
+    GROUP BY chat_id,reply_message_id
+), feedback AS (
+    SELECT e.chat_id,e.target,e.actor,e.signal
+    FROM jarvis_social_events e
+    JOIN jarvis_style_members s ON s.chat_id=e.chat_id AND s.user_id=e.actor
+    JOIN messages m ON m.id=e.source_row AND m.chat_id=e.chat_id AND m.message_id=e.target
+    WHERE e.owner_id=0 AND m.user_id=0 AND m.name='Jarvis'
+      AND e.at_time>=s.since AND e.at_time<=now()
+      AND e.signal IN ('liked','laugh','cool','stop')
+      AND NOT EXISTS (SELECT 1 FROM jarvis_social_prefs p
+          WHERE p.chat_id=e.chat_id AND p.user_id=e.actor AND disabled)
+)
+SELECT c.mid,c.cost,f.actor,f.signal FROM costs c LEFT JOIN feedback f
+ON f.chat_id=c.chat_id AND f.target=c.mid"""
+
+
+def quality(review, rows, window):
+    from services.jarvis_humor import vote_result, continued_targets
+    costs = {}
+    votes = defaultdict(lambda: defaultdict(set))
+    for mid, cost, actor, signal in rows:
+        costs[mid] = cost
+        if actor is not None:
+            votes[mid][actor].add(signal)
+    replies = {mid: (sent, text) for uid, sent, mid, _, text in window if not uid}
+    echoes = set()
+    seen = set()
+    continued = []
+    for uid, sent, mid, reply, text in reversed(window):
+        if not uid and text:
+            line = " ".join(text.casefold().split())
+            if line in seen:
+                echoes.add(mid)
+            seen.add(line)
+        if uid > 0 and reply in replies and timedelta() <= sent-replies[reply][0] <= timedelta(minutes=10):
+            continued.append((reply, replies[reply][1], uid, text, True))
+    pickups = continued_targets(continued)[1]
+    lines = ["Ответы за 30 дней по фактической длине. Без оценки — отдельно."]
+    for large, label in ((False, "До 7 слов"), (True, "Длиннее")):
+        ids = {mid for mid, size in review.targets if size == large}
+        if not ids:
+            lines.append(label + " · нет сцен")
+            continue
+        rated = ids.intersection(votes)
+        results = [vote_result(votes[mid]) for mid in rated]
+        stopped = sum(any("stop" in signals for signals in votes[mid].values()) for mid in rated)
+        known = [costs[mid] for mid in ids if costs.get(mid) is not None]
+        price = f"${sum(known):.5f} за {len(known)}/{len(ids)}" if known else "нет данных"
+        lines.append(f"{label} · всего {len(ids)}, без оценки {len(ids)-len(rated)}, "
+                     f"поддержали минимум двое {sum(win for _,win in results)}, "
+                     f"негатив {sum(bad for bad,_ in results)} (стоп {stopped}), "
+                     f"возможных продолжений {len(ids & pickups)}, повторов {len(ids & echoes)}, "
+                     f"расходы {price}.")
+    return "\n".join(lines)
+
+
+async def overview(sql, chat):
+    from services import jarvis_ballot
+    window = await sql(voice.WINDOW, (chat,))
+    review = await asyncio.to_thread(replay, window, voice.approved())
+    targets = [mid for mid, _ in review.targets]
+    feedback = await sql(FEEDBACK, (chat, targets)) if targets else []
+    ballots = await sql(jarvis_ballot.RESULTS, (chat, jarvis_ballot.EDITION, len(jarvis_ballot.SCENES)))
+    summary = await asyncio.to_thread(quality, review, feedback, window)
+    return "\n\n".join((review.report(), summary, jarvis_ballot.report(ballots)))

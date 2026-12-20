@@ -1,4 +1,4 @@
-"""Opt-in shadow study. Keep only references to eligible messages, never prompt data."""
+"""Group style study. Keep only references to eligible messages, never prompt data."""
 from collections import defaultdict
 from datetime import timezone
 import os
@@ -6,12 +6,15 @@ import re
 from statistics import median
 
 from config.settings import Settings
+from services import jarvis_ballot
 from services.social_decision import SocialDecisionService
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS jarvis_style_members (
         chat_id bigint, user_id bigint, since timestamptz NOT NULL DEFAULT now(),
         PRIMARY KEY(chat_id,user_id))""",
+    "ALTER TABLE jarvis_style_members ADD COLUMN IF NOT EXISTS group_enabled boolean NOT NULL DEFAULT false",
+    jarvis_ballot.SCHEMA,
     """CREATE TABLE IF NOT EXISTS jarvis_style_samples (
         chat_id bigint, user_id bigint, message_id bigint, sent timestamptz NOT NULL,
         PRIMARY KEY(chat_id,message_id),
@@ -22,7 +25,7 @@ JOIN = """INSERT INTO jarvis_style_members(chat_id,user_id)
         WHERE chat_id=%s AND user_id=%s AND disabled)
     ON CONFLICT DO NOTHING"""
 LEAVE = "DELETE FROM jarvis_style_members WHERE chat_id=%s AND user_id=%s"
-MEMBER = "SELECT 1 FROM jarvis_style_members WHERE chat_id=%s AND user_id=%s"
+MEMBER = "SELECT group_enabled FROM jarvis_style_members WHERE chat_id=%s AND user_id=%s"
 ADD = """INSERT INTO jarvis_style_samples
     SELECT c.chat_id,c.user_id,%s,%s FROM jarvis_style_members c
     WHERE c.chat_id=%s AND c.user_id=%s AND c.since<=%s

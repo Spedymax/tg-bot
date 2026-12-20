@@ -1,7 +1,9 @@
 """Private admin inspection and self-service controls for the selected group."""
 import asyncio
 import logging
-from aiogram import Router
+from aiogram import F, Router
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from services import jarvis_ballot
 from aiogram.filters import Command
 
 from config.settings import Settings
@@ -17,6 +19,30 @@ class PersonalityHandlers:
         self.router = Router()
         self.router.message.register(self.report, Command("jarvis_state"))
         self.router.message.register(self.personal, Command("jarvis_me"))
+
+        self.router.callback_query.register(self.vote_style, F.data.startswith("jstyle:"))
+
+    @staticmethod
+    def ballot(row):
+        text, prefix = jarvis_ballot.card(row)
+        buttons = None
+        if prefix:
+            buttons = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text=label, callback_data=f"{prefix}:{key}")
+                for key, label in (("1", "Первый"), ("2", "Второй"), ("0", "Оба мимо"))]])
+        return dict(text=text, reply_markup=buttons)
+
+    async def vote_style(self, call):
+        chat = social.group()
+        uid = call.from_user.id
+        if (not call.message or call.message.chat.type != "private" or call.message.chat.id != uid
+                or call.from_user.is_bot or not jarvis_style.active(chat)):
+            return await call.answer("Голосование недоступно.")
+        rows = await jarvis_ballot.cast(self.service.db.execute_query_strict, chat, uid, call.data)
+        if not rows:
+            return await call.answer("Открой /jarvis_me style test заново.")
+        await call.answer()
+        await call.message.edit_text(**self.ballot(rows[0]))
 
     async def style(self, message, action):
         actor = message.from_user
@@ -38,7 +64,15 @@ class PersonalityHandlers:
                 if message.forward_origin or message.via_bot:
                     return await message.answer("Для участия напиши /jarvis_me style on самостоятельно.")
                 await sql(jarvis_style.JOIN, key + key)
-            joined = bool(await sql(jarvis_style.MEMBER, key))
+            if action == "test":
+                if not private or message.chat.id != actor.id:
+                    return await message.answer("Открой /jarvis_me style test в личке с ботом.")
+                rows = await jarvis_ballot.open_card(sql, chat, actor.id)
+                if not rows:
+                    return await message.answer("Для участия сначала включи /jarvis_me style on.")
+                return await message.answer(**self.ballot(rows[0]), protect_content=True)
+            membership = await sql(jarvis_style.MEMBER, key)
+            joined = bool(membership)
             effect = ("В ответах участникам могу пробовать новые приёмы юмора."
                       if jarvis_voice.mode(chat) == "inject" and jarvis_voice.approved()
                       else "Ответы не меняю.")
@@ -46,6 +80,10 @@ class PersonalityHandlers:
                      "Учитываю новые реплики основной группы до 30 дней. "
                      "Общие выражения видны администратору в личке. " + effect,
                      "/jarvis_me style on — участвовать · /jarvis_me style off — удалить вклад"]
+            if joined and membership[0][0]:
+                lines.append("Участие включил администратор группы.")
+            if joined and private:
+                lines.append("/jarvis_me style test — выбрать лучшие ответы в шести сценах.")
             if action == "on" and not joined:
                 lines.append("Сначала включи персонализацию через /jarvis_me on.")
             if private and actor.id in Settings.ADMIN_IDS and not action:

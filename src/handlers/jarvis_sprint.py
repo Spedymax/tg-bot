@@ -193,9 +193,8 @@ class JarvisSprint:
                 if jarvis_voice.mode(chat) == "off":
                     return await m.answer("Для сравнения нужен активный режим стиля и голоса.")
                 from services import jarvis_growth
-                rows = await self.sql(jarvis_voice.WINDOW, (chat,))
-                review = await to_thread(jarvis_growth.replay, rows, jarvis_voice.approved())
-                return await m.answer(review.report(), protect_content=True)
+                report = await jarvis_growth.overview(self.sql, chat)
+                return await m.answer(report, protect_content=True)
             result = await jarvis_humor.read(self.sql, chat)
             report = result.report()
             try:
