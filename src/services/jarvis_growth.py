@@ -1,4 +1,4 @@
-"""V40. Replay a bounded writing change locally. No generated replies, no writes."""
+"""V40. Replay a bounded writing change locally. No generated replies or automatic activation."""
 from collections import defaultdict
 from dataclasses import dataclass, field
 import asyncio
@@ -22,6 +22,10 @@ class Review:
     def enough(self):
         return self.authors >= 2 and self.days >= 2 and self.changed >= 5
 
+    @property
+    def propose(self):
+        return self.enough and self.typical <= 4 and self.long * 2 > self.changed
+
     def report(self):
         lines = ["🧪 V40 · длина шутки за 30 дней",
                  f"Реплик участников — {self.samples}. Сцен с изменением подсказки — {self.changed} "
@@ -31,8 +35,8 @@ class Review:
             lines.append("Включён compact. Для отката убрать JARVIS_VOICE_VARIANT и перезапустить.")
         elif not self.enough:
             lines.append("Мало данных. Нужны ответы двум участникам, минимум пять сцен за два разных дня.")
-        elif self.typical <= 4 and self.long * 2 > self.changed:
-            lines.append("Предлагаю проверить compact. Для коротких разговоров попросить отвечать "
+        elif self.propose:
+            lines.append("Предлагаю проверить compact. В коротких разговорах просить "
                          "до семи слов, без эмодзи и точки в конце. Нужна оценка владельца.")
         else:
             lines.append("Оснований сокращать шутки пока нет.")
@@ -141,7 +145,7 @@ def quality(review, rows, window):
     return "\n".join(lines)
 
 
-async def overview(sql, chat):
+async def evaluate(sql, chat):
     from services import jarvis_ballot
     window = await sql(voice.WINDOW, (chat,))
     review = await asyncio.to_thread(replay, window, voice.approved())
@@ -149,4 +153,28 @@ async def overview(sql, chat):
     feedback = await sql(FEEDBACK, (chat, targets)) if targets else []
     ballots = await sql(jarvis_ballot.RESULTS, (chat, jarvis_ballot.EDITION, len(jarvis_ballot.SCENES)))
     summary = await asyncio.to_thread(quality, review, feedback, window)
-    return "\n\n".join((review.report(), summary, jarvis_ballot.report(ballots)))
+    return review, summary, jarvis_ballot.report(ballots)
+
+
+async def overview(sql, chat):
+    review, summary, ballot = await evaluate(sql, chat)
+    return "\n\n".join((review.report(), summary, ballot))
+
+
+async def dashboard(sql, chat):
+    from services import jarvis_trials
+    review, summary, ballot = await evaluate(sql, chat)
+    await jarvis_trials.refresh(sql, chat, review)
+    latest = await sql(jarvis_trials.LATEST, (chat,))
+    buttons = []
+    parts = [review.report(), summary, ballot]
+    if latest:
+        text, actions = jarvis_trials.card(latest[0])
+        if latest[0][1] == "active":
+            parts[0] = "🧪 V40 · сравнение во время пробы. Статистика за 30 дней включает период до запуска."
+        parts.append(text)
+        if latest[0][1] == "active" or (latest[0][4] and latest[0][5]):
+            parts.append(await jarvis_trials.comparison(sql, chat, latest[0][0]))
+        if jarvis_trials.available(chat) or latest[0][1] == "active":
+            buttons = actions
+    return "\n\n".join(parts), buttons

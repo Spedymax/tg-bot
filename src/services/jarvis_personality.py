@@ -123,6 +123,7 @@ class State:
     humor: str = ""
     player_info: str = ""
     voice_mode: str = ""
+    compact_trial: bool = False
     opinion: str = ""
     goal_info: str = ""
 
@@ -300,7 +301,8 @@ class PersonalityService:
 
     async def setup(self):
         if mode() != "off":
-            for query in SCHEMA + jarvis_style.SCHEMA:
+            from services import jarvis_trials
+            for query in SCHEMA + jarvis_style.SCHEMA + jarvis_trials.SCHEMA:
                 await self.db.execute_query_strict(query)
             await self.prune()
 
@@ -320,7 +322,7 @@ class PersonalityService:
             from services import jarvis_voice, jarvis_growth
             if jarvis_voice.mode(group()) != "off":
                 try:
-                    report = await jarvis_growth.overview(sql, group())
+                    report, _ = await jarvis_growth.dashboard(sql, group())
                     log.info("Jarvis V40: %s", report.replace("\n", " "))
                 except Exception:
                     log.warning("Growth replay unavailable", exc_info=True)
@@ -353,9 +355,11 @@ class PersonalityService:
                 state = replace(state, humor=result.hint())
                 from services import jarvis_voice
                 voice = jarvis_voice.mode(chat)
-                if (voice != "off" and not state.humor and jarvis_voice.approved()
-                        and await sql(jarvis_style.MEMBER, (chat, user))):
-                    state = replace(state, voice_mode=voice)
+                if voice != "off" and not state.humor and jarvis_voice.approved():
+                    from services import jarvis_trials
+                    membership = await sql(jarvis_trials.MEMBER, (chat, user))
+                    if membership:
+                        state = replace(state, voice_mode=voice, compact_trial=membership[0][0] is True)
             except Exception:
                 log.warning("Humor feedback unavailable", exc_info=True)
         return state

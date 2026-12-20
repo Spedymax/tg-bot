@@ -107,7 +107,7 @@ def cue(state, text, history, *, blocked=False, bot_names=("Jarvis", "Джарв
         return ""
     if state.voice_mode != "inject":
         return ""
-    return wording(move, bool(recent and PICKUP.search(text)), compact_enabled())
+    return wording(move, bool(recent and PICKUP.search(text)), state.compact_trial or compact_enabled())
 
 
 def compact_enabled():

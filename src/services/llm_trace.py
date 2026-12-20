@@ -110,6 +110,7 @@ class LLMTrace:
     sections: dict[str, int] = field(default_factory=dict)
     attempts: list[Attempt] = field(default_factory=list)
     tools: list[dict[str, Any]] = field(default_factory=list)
+    voice_variant: str = ""
     memory_mode: str = ""
     memory_ids: list[int] = field(default_factory=list)
     reply_message_id: int | None = None

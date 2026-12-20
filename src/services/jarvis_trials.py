@@ -1,0 +1,138 @@
+"""Owner-reviewed, time-limited changes to a fixed voice preset only."""
+from services import jarvis_voice as voice
+
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS jarvis_voice_trials (
+        id bigserial PRIMARY KEY, chat_id bigint NOT NULL, created timestamptz NOT NULL DEFAULT now(),
+        preset text NOT NULL DEFAULT 'compact-v1', evidence text NOT NULL, members int NOT NULL,
+        status text NOT NULL DEFAULT 'pending' CHECK(status IN
+            ('pending','active','rejected','reverted','expired','withdrawn')),
+        decided timestamptz, owner_id bigint, ended timestamptz)""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS jarvis_one_trial ON jarvis_voice_trials(chat_id)
+        WHERE status IN ('pending','active')""",
+)
+# Joining later never replaces the contribution of somebody who left.
+INTACT = """t.members=(SELECT count(*) FROM jarvis_style_members s
+    WHERE s.chat_id=t.chat_id AND s.since<=t.created)"""
+CURRENT = """coalesce(t.decided,t.created) > now()-interval '168 hours'"""
+MEMBER = f"""SELECT EXISTS(SELECT 1 FROM jarvis_voice_trials t
+    WHERE t.chat_id=m.chat_id AND t.status='active' AND t.preset='compact-v1'
+      AND {CURRENT} AND {INTACT})
+    FROM jarvis_style_members m WHERE m.chat_id=%s AND m.user_id=%s"""
+CLOSE = f"""UPDATE jarvis_voice_trials t SET ended=now(),
+    status=CASE WHEN NOT ({INTACT}) THEN 'withdrawn' ELSE 'expired' END
+    WHERE t.chat_id=%s AND t.status IN ('pending','active') AND NOT ({CURRENT} AND {INTACT})"""
+OFFER = """INSERT INTO jarvis_voice_trials(chat_id,evidence,members)
+    SELECT %s,%s,count(*) FROM jarvis_style_members WHERE chat_id=%s
+    HAVING count(*)>=2 AND NOT EXISTS (SELECT 1 FROM jarvis_voice_trials WHERE chat_id=%s
+        AND coalesce(ended,decided,created)>now()-interval '168 hours')
+    ON CONFLICT DO NOTHING"""
+LATEST = """SELECT id,status,evidence,created,decided,ended FROM jarvis_voice_trials
+    WHERE chat_id=%s AND preset='compact-v1' ORDER BY id DESC LIMIT 1"""
+DECIDE = f"""UPDATE jarvis_voice_trials t SET status=%s,owner_id=%s,decided=now()
+    WHERE chat_id=%s AND id=%s AND preset='compact-v1' AND status='pending'
+    AND {CURRENT} AND {INTACT} RETURNING id"""
+REVERT = """UPDATE jarvis_voice_trials SET status='reverted',ended=now()
+    WHERE chat_id=%s AND id=%s AND owner_id=%s AND status='active' AND preset='compact-v1'
+    RETURNING id"""
+
+
+def available(chat):
+    return voice.mode(chat) == "inject" and bool(voice.approved()) and not voice.compact_enabled()
+
+
+async def refresh(sql, chat, review):
+    await sql(CLOSE, (chat,))
+    if not available(chat):
+        return
+    if not review.propose:
+        await sql("""UPDATE jarvis_voice_trials SET status='withdrawn',ended=now()
+                     WHERE chat_id=%s AND status='pending'""", (chat,))
+        return
+    reason = (f"Медиана участников — {review.typical:g} слов. Длиннее семи слов — "
+              f"{review.long} из {review.changed} ответов. Участников — {review.authors}, дней — {review.days}.")
+    await sql(OFFER, (chat, reason, chat, chat))
+
+
+async def decide(sql, chat, uid, data):
+    from config.settings import Settings
+    if uid != Settings.MAX_ID or uid not in Settings.ADMIN_IDS:
+        return False
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != "jtrial" or not parts[1].isascii() or not parts[1].isdigit() or len(parts[1]) > 18:
+        return False
+    number, action = int(parts[1]), parts[2]
+    if action == "undo":
+        return bool(await sql(REVERT, (chat, number, uid)))
+    if action not in ("yes", "no") or not available(chat):
+        return False
+    status = "active" if action == "yes" else "rejected"
+    return bool(await sql(DECIDE, (status, uid, chat, number)))
+
+
+def card(row):
+    from datetime import timedelta
+    from services.jarvis_life import KYIV
+    number, status, reason, created, decided, ended = row
+    prefix = f"jtrial:{number}:"
+    lines = [f"Опыт №{number} · compact-v1 · {created.astimezone(KYIV):%d.%m.%Y}", reason,
+             "В подходящих шутках просить до семи слов, без эмодзи и точки. Основной промпт не меняется."]
+    buttons = []
+    if status in ("pending", "active"):
+        until = ((decided or created) + timedelta(hours=168)).astimezone(KYIV)
+        if status == "pending":
+            lines.append(f"Решение до {until:%d.%m %H:%M} по Киеву. Через 7 дней после запуска верну обычный стиль.")
+            buttons = [("Проба на 7 дней", prefix+"yes"), ("Отклонить", prefix+"no")]
+        else:
+            lines.append(f"Проба идёт до {until:%d.%m %H:%M} по Киеву. Затем верну обычный стиль.")
+            buttons = [("Вернуть обычный стиль", prefix+"undo")]
+    else:
+        label = {"withdrawn": "Основание изменилось", "rejected": "Отклонено",
+                 "expired": "Срок истёк", "reverted": "Отменено владельцем"}[status]
+        lines.append(f"{label} · {(ended or decided).astimezone(KYIV):%d.%m %H:%M} по Киеву.")
+    return "\n".join(lines), buttons
+
+
+# Only real, delivered persona replies with an explicit cue marker. Limit the
+# baseline to the same elapsed time as the trial. A missing marker is unknown.
+PERIODS = """WITH bounds AS (
+    SELECT chat_id,decided AS start_at,
+           least(now(),ended,decided+interval '168 hours') AS end_at
+    FROM jarvis_voice_trials WHERE chat_id=%s AND id=%s AND decided IS NOT NULL),
+marked AS (
+    SELECT t.reply_message_id AS mid,t.data->>'voice_variant' AS variant
+    FROM bounds b JOIN llm_traces t ON t.chat_id=b.chat_id
+    JOIN messages m ON m.chat_id=t.chat_id AND m.message_id=t.reply_message_id
+    JOIN jarvis_style_samples s ON s.chat_id=m.chat_id AND s.message_id=m.reply_to_message_id
+    WHERE t.kind='persona' AND m.user_id=0 AND m.name='Jarvis'
+      AND NOT EXISTS (SELECT 1 FROM jarvis_social_prefs p
+        WHERE p.chat_id=s.chat_id AND p.user_id=s.user_id AND p.disabled)
+      AND ((t.created_at>=b.start_at-(b.end_at-b.start_at) AND t.created_at<b.start_at
+            AND t.data->>'voice_variant'='base')
+        OR (t.created_at>=b.start_at AND t.created_at<b.end_at
+            AND t.data->>'voice_variant'='compact-v1')))
+SELECT mid,min(variant) FROM marked GROUP BY mid HAVING count(distinct variant)=1"""
+
+
+async def comparison(sql, chat, number):
+    from collections import defaultdict
+    from services.jarvis_growth import FEEDBACK
+    from services.jarvis_humor import vote_result
+    variants = dict(await sql(PERIODS, (chat, number)))
+    if not variants:
+        return "Пока нет доставленных ответов с отметкой варианта."
+    votes = defaultdict(lambda: defaultdict(set))
+    costs = {}
+    for mid, cost, actor, signal in await sql(FEEDBACK, (chat, list(variants))):
+        costs[mid] = cost
+        if actor is not None:
+            votes[mid][actor].add(signal)
+    lines = ["Равные периоды до и во время пробы · только ответы с отметкой варианта"]
+    for variant, name in (("base", "До"), ("compact-v1", "Проба")):
+        ids = {mid for mid, value in variants.items() if value == variant}
+        rated = [vote_result(votes[mid]) for mid in ids if mid in votes]
+        prices = [costs[mid] for mid in ids if costs.get(mid) is not None]
+        price = f"${sum(prices):.5f} за {len(prices)}/{len(ids)}" if prices else "нет цены"
+        lines.append(f"{name} · ответов {len(ids)}, оценили {len(rated)}, поддержали двое или больше "
+                     f"{sum(win for _, win in rated)}, негатив {sum(bad for bad, _ in rated)}, {price}.")
+    return "\n".join(lines)

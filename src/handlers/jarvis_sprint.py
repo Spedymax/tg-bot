@@ -121,6 +121,7 @@ class JarvisSprint:
         self.director = None
         self.budget = AIBudgetService(db)
         self.router = Router()
+        self.router.callback_query.register(self.trial, F.data.startswith("jtrial:"))
         self.router.message.register(self.promises, Command("promises"))
         self.router.message.register(self.tools, Command("tools"))
         self.router.message.register(self.admin, Command("humor", "budget", "features", "jarvis_debug"))
@@ -179,6 +180,27 @@ class JarvisSprint:
             return
         await m.answer(admin_guide(m.chat.type == "private"), parse_mode="HTML")
 
+    @staticmethod
+    def trial_buttons(buttons):
+        if buttons:
+            return InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text=label, callback_data=data) for label, data in buttons]])
+
+    async def trial(self, call):
+        from services import jarvis_trials
+        user = call.from_user
+        chat = jarvis_personality.group()
+        if (not call.message or not chat or call.message.chat.type != "private" or user.is_bot
+                or call.message.chat.id != user.id or user.id != Settings.MAX_ID
+                or user.id not in Settings.ADMIN_IDS):
+            return await call.answer("Решение доступно владельцу в личке.")
+        if not await jarvis_trials.decide(self.sql, chat, user.id, call.data):
+            return await call.answer("Карточка устарела. Открой /humor growth.")
+        await call.answer("Решение сохранено.")
+        latest = await self.sql(jarvis_trials.LATEST, (chat,))
+        text, buttons = jarvis_trials.card(latest[0])
+        await call.message.edit_text(text+"\n\nОтчёт — /humor growth", reply_markup=self.trial_buttons(buttons))
+
     async def admin(self, m):
         if m.chat.type != "private" or not m.from_user or m.from_user.id not in Settings.ADMIN_IDS:
             return
@@ -193,8 +215,10 @@ class JarvisSprint:
                 if jarvis_voice.mode(chat) == "off":
                     return await m.answer("Для сравнения нужен активный режим стиля и голоса.")
                 from services import jarvis_growth
-                report = await jarvis_growth.overview(self.sql, chat)
-                return await m.answer(report, protect_content=True)
+                if m.from_user.id == Settings.MAX_ID and m.chat.id == Settings.MAX_ID:
+                    report, buttons = await jarvis_growth.dashboard(self.sql, chat)
+                    return await m.answer(report, protect_content=True, reply_markup=self.trial_buttons(buttons))
+                return await m.answer(await jarvis_growth.overview(self.sql, chat), protect_content=True)
             result = await jarvis_humor.read(self.sql, chat)
             report = result.report()
             try:
