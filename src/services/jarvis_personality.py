@@ -124,6 +124,7 @@ class State:
     player_info: str = ""
     voice_mode: str = ""
     opinion: str = ""
+    goal_info: str = ""
 
     def hint(self, text):
         if self.tone == "пауза" or STOP.search(text):
@@ -141,14 +142,36 @@ class State:
             parts.append("С этим собеседником — " + self.tone)
         if re.search(r"\b(?:чем увлекаешься|твои увлечения|тво[её] хобби|чем занят)\b", text, re.I):
             parts.append("Твоё игровое увлечение на эти две недели — " + self.interest)
-        if enabled("LIFE") and re.search(r"\b(?:кем работаешь|твоя работа|твоя профессия|кем ты работаешь|какая у тебя профессия|твоя цель на месяц)\b", text, re.I):
+        if enabled("LIFE") and re.search(r"\b(?:кем работаешь|твоя работа|твоя профессия|кем ты работаешь|какая у тебя профессия)\b", text, re.I):
             day = datetime.now(jarvis_life.KYIV).date()
             role = jarvis_life.job(day)
-            parts.append(f"В рамках игры твоя профессия недели — {role[0]}. "
-                         f"Цель месяца — {jarvis_life.mission(day)[2]}. Не выдумывай прогресс, он в /goal")
+            parts.append(f"В рамках игры твоя профессия недели — {role[0]}")
+        if enabled("LIFE") and GOAL_QUESTION.search(text):
+            parts.append(self.goal_info or "Цель месяца и прогресс доступны в /goal, не выдумывай их")
         if not parts:
             return ""
         return "Манера Джарвиса. " + ". ".join(parts) + ". Не объясняй механику, не выдумывай факты."
+
+
+GOAL_QUESTION = re.compile(
+    r"\b(?:тво(?:я|ю|ей) цел[ьи]|цел[ьи] (?:у тебя|на (?:этот )?месяц|прошлого месяца)|"
+    r"осталось до цели|(?:выполнил|выполнил ли ты|продвигается) цель|goal)\b", re.I)
+
+
+async def with_goal(state, text, chat, sql):
+    if (not state or not opinions_active(chat) or state.tone == "пауза"
+            or STOP.search(text) or SocialDecisionService.quiet(text)):
+        return state
+    from services import jarvis_goals, jarvis_timing, memory_v2
+    own = memory_v2.own_text(text)
+    if not GOAL_QUESTION.search(own) or jarvis_timing.hold_reason([own]):
+        return state
+    try:
+        info = await asyncio.wait_for(jarvis_goals.read(sql, chat, facts=True), 0.15)
+        return replace(state, goal_info="Твоя игровая цель по журналу. " + info)
+    except Exception:
+        log.warning("Goal context unavailable", exc_info=True)
+        return state
 
 
 PLAYER_QUESTION = re.compile(

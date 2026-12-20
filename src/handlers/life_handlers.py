@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from aiogram import F, Router
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from services.jarvis_case import case_for
+from services import jarvis_goals
 from services.jarvis_player import Player, PETS
 from aiogram.filters import Command, StateFilter
 
@@ -172,7 +173,7 @@ class LifeHandlers:
             if cmd == "/diary" and not text.startswith("📓"):
                 return await m.answer(text, parse_mode=None, protect_content=True)
         elif cmd == "/goal":
-            text = (await life.read(self.sql, m.chat.id, now)).goal()
+            text = await jarvis_goals.read(self.sql, m.chat.id, now)
         else:
             role = life.job(now.date())
             text = (f"💼 Игровая профессия недели — {role[0]}. {role[1]}\n"

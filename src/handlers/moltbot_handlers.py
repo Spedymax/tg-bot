@@ -2220,6 +2220,7 @@ class MoltbotHandlers:
                     if state and enabled("PLAYER"):
                         state = await social.with_player(state, user_text, chat_id, self.db.execute_query_strict)
                         state = await social.with_opinion(state, user_text, chat_id, self.db.execute_query_strict)
+                        state = await social.with_goal(state, user_text, chat_id, self.db.execute_query_strict)
                     social_token = _SOCIAL_TURN.set((chat_id, trace, state))
                 except Exception:
                     logger.warning("Personality unavailable, using base voice", exc_info=True)

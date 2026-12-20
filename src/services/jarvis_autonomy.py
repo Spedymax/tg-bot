@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from services import jarvis_life as life, jarvis_personality as social
+from services import jarvis_goals
 from services.jarvis_player import PETS
 from services.jarvis_timing import hold_reason
 
@@ -257,7 +258,7 @@ class Autonomy:
                 if PETS.get_stage_from_xp(profile.xp) != PETS.get_stage_from_xp(max(0, profile.xp - 10)):
                     return "pixel", "Пиксель эволюционировал! Я, конечно, не плачу. Это конденсат.\n" + profile.pet()
             if day.day >= 25 and fresh("goal"):
-                return "goal", (await life.read(self.sql, self.chat, now)).goal()
+                return "goal", await jarvis_goals.read(self.sql, self.chat, now)
             if fresh("diary") and day.weekday() in (0, 2, 4, 6):
                 return "diary", await self.handler.story(self.chat, now, "diary")
         return None
