@@ -89,3 +89,8 @@ async def test_monitor_uses_route_counts(total, other, alert):
     issues = await service._check_ai_jobs()
     assert ("persona_fallback" in issues) == alert
     service.db.execute_query.assert_awaited_with(PERSONA_ROUTES)
+
+
+def test_profession_stays_out_of_plain_turns():
+    assert hint("вась", [], DAY) == ""
+    assert "профессия" in hint("кем работаешь?", [], DAY)

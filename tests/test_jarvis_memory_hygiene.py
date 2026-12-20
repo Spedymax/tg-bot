@@ -399,6 +399,8 @@ def test_text_feedback_patterns():
     assert neg.search("кринж")
     assert pos.search("ахахах база") and pos.search("ору")
     assert not neg.search("а что ты думаешь про патч") and not pos.search("а что ты думаешь про патч")
+    assert neg.search("бля что ты несёшь") and neg.search("this is just bad bro")
+    assert not neg.search("принесёшь пиво?") and not neg.search("not bad bro")
 
 
 @pytest.mark.asyncio
@@ -549,8 +551,31 @@ def test_react_option_only_for_short_plain_replies_without_question():
     assert not allowed(_text_msg("а чем ему зоологи помогут?"))
     assert not allowed(_text_msg("Братан, распиши подробно, почему ты считаешь, что Пудж нас переиграет"))
     assert not allowed(_text_msg("глянь https://example.com"))
-    assert not allowed(_text_msg("", sticker=object()))
+    assert allowed(_text_msg("", sticker=object())) == "media"
+    assert allowed(_text_msg("", animation=object())) == "media"
+    assert allowed(_text_msg("вась")) is True
     assert not allowed(_text_msg("ахах", voice=object()))
+
+
+@pytest.mark.asyncio
+async def test_loose_complaint_lands_on_last_jarvis_reply():
+    from types import SimpleNamespace as NS
+    h = MoltbotHandlers.__new__(MoltbotHandlers)
+    h.db = AsyncMock()
+    h.db.execute_query = AsyncMock(side_effect=[[(77, "t1")], None])
+    await h._record_loose_feedback(NS(text="бля что ты несёшь", chat=NS(id=CHAT), from_user=NS(id=5),
+                                      reply_to_message=None))
+    insert = h.db.execute_query.await_args_list[-1].args
+    assert "INSERT INTO llm_feedback" in insert[0] and insert[1][:3] == (CHAT, 77, "t1") and insert[1][-1] == -1
+    h.db.execute_query.reset_mock()
+    for text, reply in (("го в доту", None), ("перенесёшь на завтра?", None), ("юра, что ты несёшь", NS(message_id=1))):
+        await h._record_loose_feedback(NS(text=text, chat=NS(id=CHAT), from_user=NS(id=5), reply_to_message=reply))
+    h.db.execute_query.assert_not_awaited()
+
+
+def test_silence_marker_is_not_text():
+    assert _mod._SILENT_MARKER.match(" [молчу] ") and _mod._SILENT_MARKER.match("[молчу].")
+    assert not _mod._SILENT_MARKER.match("Ну я молчу.")
 
 
 def test_reaction_marker_parsing():

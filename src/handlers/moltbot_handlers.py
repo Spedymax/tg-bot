@@ -248,7 +248,9 @@ REACT_REPLY_HINT = (
     "эмоция — ответь ровно «[реакция: 🤣]» (любая стандартная реакция Telegram: 👍 🔥 🤣 😁 🤡 🗿 🫡 💯 😎 🤝 😭 👀 🤷) "
     "и больше ничего. Просьба, вопрос, наезд, повод для шутки — отвечай текстом как обычно.)"
 )
-_REACT_OPTION: contextvars.ContextVar[bool] = contextvars.ContextVar("jarvis_react_option", default=False)
+SILENCE_HINT = "(На стикер или гифку можно и вовсе промолчать: ответь ровно «[молчу]».)"
+_SILENT_MARKER = re.compile(r"^\s*\[\s*молчу\s*\]\s*[.!…]?\s*$", re.I)
+_REACT_OPTION: contextvars.ContextVar[bool | str] = contextvars.ContextVar("jarvis_react_option", default=False)
 _MEDIA_ATTRS = ("photo", "animation", "sticker", "voice", "audio", "video_note", "video")
 MEDIA_DESCRIBE_TIMEOUT = 40  # s; the Gemini client otherwise retries a 503 for up to 10 min
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
@@ -1559,9 +1561,13 @@ class MoltbotHandlers:
 
     # ── Feedback on Jarvis' messages ────────────────────────────────────────
 
+    _NONSENSE = (r"(?:что|чё|че|шо|хуйню|херню|бред|чушь)\s+(?:ты\s+)?нес[её]шь|нес[её]шь\s+(?:хуйню|херню|бред|чушь)|"
+                 r"(?<!not )\bbad bro\b|\bthis is (?:just )?bad\b|\bcringe\b")
     _NEGATIVE_FEEDBACK_RE = re.compile(
         r"не тащи|хватит (про|с|уже)|заебал\w* (с|уже|своим)|опять (ты )?(про|за сво)|надоел\w*|"
-        r"не смешно|кринж|душнил\w*|ты тупой|не то пишешь|что ты несёшь|что ты несешь", re.I)
+        r"не смешно|кринж|душнил\w*|ты тупой|не то пишешь|позорищ\w*|" + _NONSENSE, re.I)
+    # Without a reply the target is a guess, so only complaints that can't be about anything else count.
+    _LOOSE_NEGATIVE_RE = re.compile(r"не смешно|кринж|позорищ\w*|" + _NONSENSE, re.I)
     _POSITIVE_FEEDBACK_RE = re.compile(
         r"\bбаз(а|у|ированно)\b|\bору\b|ахах|хахах|\bжиза\b|красав|\bв точку\b|\bгениально\b|"
         r"\bхорош\b|\bсильно\b|респект", re.I)
@@ -1640,6 +1646,22 @@ class MoltbotHandlers:
         _, trace_id = await self._trace_for_message(message.chat.id, target)
         await self._store_feedback(message.chat.id, target, trace_id, message.from_user.id,
                                    "text", text, polarity)
+
+    async def _record_loose_feedback(self, message) -> None:
+        """A complaint posted without a reply («бля что ты несёшь») is about the reply Jarvis just sent."""
+        text = getattr(message, "text", None) or ""
+        if (not self._LOOSE_NEGATIVE_RE.search(text) or not getattr(message, "from_user", None)
+                or getattr(message, "reply_to_message", None) is not None):
+            return
+        rows = await self.db.execute_query(
+            "SELECT t.reply_message_id, t.trace_id FROM llm_traces t WHERE t.chat_id = %s "
+            "AND t.reply_message_id IS NOT NULL AND t.created_at > NOW() - INTERVAL '2 minutes' "
+            "ORDER BY t.created_at DESC LIMIT 1",
+            (message.chat.id,))
+        if not rows:
+            return
+        await self._store_feedback(message.chat.id, rows[0][0], rows[0][1], message.from_user.id,
+                                   "text", text, -1)
 
     _REPEAT_STOP = {"только", "чтобы", "когда", "потому", "сейчас", "просто", "вообще", "ладно", "очень",
                     "тогда", "здесь", "всегда", "может", "будет", "которые", "который", "этого", "этому",
@@ -1720,7 +1742,8 @@ class MoltbotHandlers:
             sender_name=sender_name,
             user_text=user_text,
             post_prompt="\n".join(p_ for p_ in (self._POST_PROMPT_BASE, game, repetition, hint, voice,
-                                                 REACT_REPLY_HINT if _REACT_OPTION.get() else "") if p_),
+                                                 REACT_REPLY_HINT if _REACT_OPTION.get() else "",
+                                                 SILENCE_HINT if _REACT_OPTION.get() == "media" else "") if p_),
             clock=self._clock_text(),
             overlay="\n\n".join(p_ for p_ in (self._persona_overlay(), vow) if p_),
             retrieved_memory=memory_block if MEMORY_V2_MODE == "inject" else "",
@@ -2231,7 +2254,8 @@ class MoltbotHandlers:
                 sender_name, user_text, chat_context, history, chat_id
             )
             emoji = self._reaction_from_reply(reply)
-            trace.finish(f"react:{emoji}" if emoji else "ok" if reply and reply.strip() else "empty", reply)
+            trace.finish(f"react:{emoji}" if emoji else "silent" if _SILENT_MARKER.match(reply or "")
+                         else "ok" if reply and reply.strip() else "empty", reply)
             await self._mark_memory_used(trace, reply)
             return reply
         except _AIRefusalError:
@@ -2427,11 +2451,13 @@ class MoltbotHandlers:
     )
 
     @staticmethod
-    def _react_option_allowed(message) -> bool:
-        """A short plain-text reply to Jarvis with no question and no media."""
+    def _react_option_allowed(message) -> bool | str:
+        """A short plain-text reply to Jarvis with no question, or a bare sticker/GIF ("media": silence allowed too)."""
         text = (message.text or "").strip()
-        if not text or message.caption or message.photo or message.animation or message.voice \
-                or message.audio or message.video_note or message.sticker:
+        if (message.sticker or message.animation) and not message.caption:
+            return "media"
+        if not text or message.caption or message.photo or message.voice \
+                or message.audio or message.video_note:
             return False
         if jarvis_timing.hold_reason([text]) in ("sensitive", "unfinished"):
             return False
@@ -2454,8 +2480,8 @@ class MoltbotHandlers:
             logger.warning(f"MoltBot: reaction reply failed ({emoji}): {e}")
             return False
         logger.info(f"MoltBot: reply-to-bot answered with a reaction {emoji}")
-        await self._record_own_reaction(message.chat.id, emoji, self._resolve_sender_name(message.from_user),
-                                        message.text or "")
+        quoted = message.text or message.caption or ("[стикер]" if message.sticker else "[гифка]" if message.animation else "")
+        await self._record_own_reaction(message.chat.id, emoji, self._resolve_sender_name(message.from_user), quoted)
         return True
 
     def _reaction_gate(self, chat_id: int, text: str, now: datetime) -> str | None:
@@ -2922,6 +2948,8 @@ class MoltbotHandlers:
                 emoji = self._reaction_from_reply(reply)  # never leak the marker as text
                 if emoji:
                     await self._send_reaction_reply(message, emoji)
+                elif _SILENT_MARKER.match(reply or ""):
+                    logger.info(f"MoltBot: chose silence for msg {message.message_id}")
                 elif reply and reply.strip():
                     sent = await self._send_long_reply(message, reply)
                     await llm_trace.link_reply(self.db, llm_trace.last_finished(), getattr(sent, "message_id", None))
@@ -3568,6 +3596,8 @@ class MoltbotHandlers:
                 emoji = self._reaction_from_reply(reply)
                 if emoji:
                     await self._send_reaction_reply(message, emoji)
+                elif _SILENT_MARKER.match(reply or "") or (_REACT_OPTION.get() == "media" and not (reply or "").strip()):
+                    logger.info(f"MoltBot: chose silence for msg {message.message_id}")
                 elif reply and reply.strip():
                     sent = await self._send_long_reply(message, reply)
                     await llm_trace.link_reply(self.db, llm_trace.last_finished(), getattr(sent, "message_id", None))
@@ -3600,6 +3630,7 @@ class MoltbotHandlers:
             await self._store_user_message(message)
             self._maybe_update_summary(message.chat.id)
             self._maybe_extract_memory(message.chat.id)
+            await self._record_loose_feedback(message)
             if social.active(message.chat.id) and social.mode() == "inject":
                 try:
                     if await self.personality.paused(message.chat.id, message.from_user.id):

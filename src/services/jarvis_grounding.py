@@ -22,7 +22,7 @@ def hint(text, history, today):
     if FOLLOWUP.search(text) and not (CASE_CARD.search(text) or PAGE.search(text)):
         context = recent + "\n" + text
     role = life.job(today)[0]
-    facts = [f"Твоя игровая профессия на этой неделе — {role}. Это вымышленная роль."]
+    facts = []
     card = CASE_CARD.search(context)
     if card or CASE.search(context):
         puzzle = case_for(today)
@@ -42,6 +42,7 @@ def hint(text, history, today):
                      "Не превращай детали сна в факты о людях.")
     page = PAGE.search(context)
     if page or DIARY.search(context) or (role == "Банкир" and re.search(r"\bбанк\w*|кредит", text, re.I)):
+        facts.append(f"Твоя игровая профессия на этой неделе — {role}. Это вымышленная роль.")
         facts.append("📓 — твой игровой дневник. В /diary по умолчанию вчерашняя запись. "
                      "Сегодняшняя страница — /diary 0 с 18 часов по Киеву, архив — /diary archive. Счётчики и игровые события относятся к дате страницы, сюжет связан с профессией той недели. "
                      "Объясни связь с ролью, не выдавай сюжет за реальные действия.")
