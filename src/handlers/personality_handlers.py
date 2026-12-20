@@ -77,6 +77,17 @@ class PersonalityHandlers:
             if general:
                 lines.insert(1, f"Настроение — {general.mood}. Увлечение — {general.interest}.")
                 lines.append(f"Общих моментов за неделю — {len(general.moments)}.")
+            if social.opinions_active(chat):
+                from services import jarvis_opinions
+                try:
+                    views = await jarvis_opinions.read(self.service.db.execute_query_strict, chat)
+                    lines.append("\nИгровые мнения за всё время")
+                    for key, trail in views.items():
+                        lines.append(f"{jarvis_opinions.TITLES[key]} · {trail[-1].line()}")
+                    lines.append("История в группе — /opinions history")
+                except Exception:
+                    log.warning("Game opinions unavailable", exc_info=True)
+                    lines.append("Игровой журнал временно недоступен.")
             if social.mode() == "shadow":
                 lines.append("Пока только наблюдаю. Ответы без изменений.")
             await message.answer("\n".join(lines))

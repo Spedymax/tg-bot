@@ -123,6 +123,7 @@ class State:
     humor: str = ""
     player_info: str = ""
     voice_mode: str = ""
+    opinion: str = ""
 
     def hint(self, text):
         if self.tone == "пауза" or STOP.search(text):
@@ -130,6 +131,8 @@ class State:
         if SocialDecisionService.quiet(text):
             return ""
         parts = [self.player_info] if self.player_info and PLAYER_QUESTION.search(text) else []
+        if self.opinion:
+            parts.append(self.opinion)
         if self.humor and not self.tone.startswith("сдержаннее") and not self.mood.startswith("тихое"):
             parts.append(self.humor.rstrip("."))
         if self.mood != "ровное":
@@ -151,6 +154,27 @@ class State:
 PLAYER_QUESTION = re.compile(
     r"\b(?:пиксел(?:ь|я|ю|ем|е)|тво(?:й|его|ему|им) питом(?:ец|ца|цу|цем)|"
     r"у тебя (?:есть )?питомец|сколько у тебя жетонов|сколько дел ты раскрыл|твой игровой профиль)\b", re.I)
+
+
+def opinions_active(chat):
+    return active(chat) and mode() == "inject" and enabled("LIFE") and enabled("PLAYER")
+
+
+async def with_opinion(state, text, chat, sql):
+    if (not state or not opinions_active(chat) or state.tone == "пауза"
+            or state.mood.startswith("тихое") or state.tone.startswith("сдержаннее")):
+        return state
+    from services import jarvis_opinions, jarvis_timing, memory_v2
+    own = memory_v2.own_text(text)
+    key = jarvis_opinions.topic(own)
+    if not key or jarvis_timing.hold_reason([own]) or (key == "raid" and not enabled("RAIDS")):
+        return state
+    try:
+        views = await asyncio.wait_for(jarvis_opinions.read(sql, chat), 0.15)
+        return replace(state, opinion=jarvis_opinions.cue(views, key))
+    except Exception:
+        log.warning("Game opinion unavailable", exc_info=True)
+        return state
 
 
 async def with_player(state, text, chat, sql):

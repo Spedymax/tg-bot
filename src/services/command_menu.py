@@ -156,6 +156,8 @@ def menu(archive, chat=None, *, private=False, admin=False, prompt_admin=False):
             items["jarvis_me"] += " · style — словарь чата"
     if chat is not None and chat == social.group() and enabled("LIFE"):
         items.update(LIFE)
+        if social.opinions_active(chat):
+            items["opinions"] = "Мнения Джарвиса · history — почему передумал"
         if enabled("PLAYER"):
             items.update({
                 "jarvis_player": "Игровой профиль Джарвиса",

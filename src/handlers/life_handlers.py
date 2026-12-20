@@ -10,7 +10,7 @@ from aiogram.filters import Command, StateFilter
 
 from handlers.jarvis_sprint import emoji_only
 from services.ai_budget import enabled
-from services import jarvis_life as life, jarvis_personality as social
+from services import jarvis_life as life, jarvis_personality as social, jarvis_opinions
 
 
 log = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ class LifeHandlers:
             self.economy = Economy(db, boss, bot_id)
         if self.player:
             self.router.message.register(self.show, StateFilter(None),
-                                         Command("jarvis_player", "jarvis_wallet", "jarvis_pet"))
+                                         Command("jarvis_player", "jarvis_wallet", "jarvis_pet", "opinions"))
             self.router.callback_query.register(self.care, F.data.startswith("jcare:"))
 
     async def setup(self):
@@ -129,6 +129,18 @@ class LifeHandlers:
             return await m.answer("🤐⏳")
         parts = m.text.split()
         cmd = parts[0].split("@")[0]
+        if cmd == "/opinions":
+            if not self.player or not social.opinions_active(m.chat.id):
+                return
+            if parts[1:] not in ([], ["history"]):
+                return await m.answer("/opinions — мои взгляды. /opinions history — почему передумал.")
+            try:
+                views = await jarvis_opinions.read(self.sql, m.chat.id)
+            except Exception:
+                log.exception("Game opinions unavailable")
+                return await m.answer("Не вижу игровой журнал. Попробуй позже.")
+            return await m.answer(jarvis_opinions.render(views, full=len(parts) == 2),
+                                  parse_mode=None, protect_content=True)
         if self.player and cmd.startswith("/jarvis_"):
             return await self.profile(m, cmd)
         if cmd == "/case":
