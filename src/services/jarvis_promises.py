@@ -15,7 +15,7 @@ def available(chat_id):
 
 # Memory references messages.id, while t.me links require messages.message_id.
 # Prefer evidence from the speaker. Never substitute another chat's message.
-OPEN = """
+VISIBLE = """
 SELECT i.id, i.subject_user_id, i.text, evidence.message_id, evidence.timestamp
 FROM memory_items i
 JOIN LATERAL (
@@ -30,6 +30,8 @@ WHERE i.chat_id=%s AND i.kind='open_loop' AND i.status='active'
   AND NOT i.sensitive AND i.claim_type IN ('self','group','admin')
   AND (i.subject_user_id IS NOT NULL OR i.claim_type='group')
   AND (i.expires_at IS NULL OR i.expires_at>now())
+"""
+OPEN = VISIBLE + """
 ORDER BY i.last_seen_at DESC, i.id DESC LIMIT %s OFFSET %s
 """
 

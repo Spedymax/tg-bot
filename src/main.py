@@ -161,6 +161,10 @@ async def _main():
     dp.include_router(PersonalityHandlers(moltbot_h.personality).router)
     await moltbot_h.sprint.setup()
     dp.include_router(moltbot_h.sprint.router)
+    from handlers.trio_handlers import TrioHandlers
+    trio_h = TrioHandlers(db_manager.execute_query_strict)
+    await trio_h.setup()
+    dp.include_router(trio_h.router)
     autonomy = None
     if enabled("LIFE"):
         from handlers.life_handlers import LifeHandlers

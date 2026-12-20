@@ -149,6 +149,9 @@ def menu(archive, chat=None, *, private=False, admin=False, prompt_admin=False):
     items = {"start": PUBLIC["start"]}
     if not private and jarvis_promises.available(chat):
         items["promises"] = "Открытые договорённости и ссылки на сообщения"
+        items["registry"] = "Реестр пиздежа · добавить или оспорить обещание"
+    if enabled("LIFE") and (private or chat == Settings.CHAT_IDS["main"]):
+        items["mission"] = "Секретное задание · join или skip" if private else "Секретки для троих · вечером итоги и голоса"
     if social.group() and (private or chat == social.group()):
         from services import jarvis_style
         items["jarvis_me"] = "Настройки общения с Джарвисом · on, off, reset"
