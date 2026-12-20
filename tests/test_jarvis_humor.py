@@ -108,7 +108,7 @@ async def test_context_is_optional_private_and_aggregate(monkeypatch):
     handler = JarvisSprint(AsyncMock())
     message = SimpleNamespace(text="/humor", chat=SimpleNamespace(type="supergroup"),
                               from_user=SimpleNamespace(id=7), answer=AsyncMock())
-    handler.sql.side_effect = [GOOD, [(1, LINE, 7, "ахаха", False)], GOOD, RuntimeError(), GOOD]
+    handler.sql.side_effect = [GOOD, [], [(1, LINE, 7, "ахаха", False)], GOOD, [], RuntimeError(), GOOD, RuntimeError()]
     await handler.admin(message)
     handler.sql.assert_not_awaited()
     message.chat.type = "private"
@@ -120,7 +120,8 @@ async def test_context_is_optional_private_and_aggregate(monkeypatch):
     assert "временно недоступны" in message.answer.await_args.args[0]
     monkeypatch.delenv("JARVIS_STYLE")
     await handler.admin(message)
-    assert handler.sql.await_count == 5
+    assert handler.sql.await_count == 8
+    assert "Разбивка по приёмам временно недоступна" in message.answer.await_args.args[0]
     assert "без ответа" not in message.answer.await_args.args[0]
 
 
@@ -132,3 +133,76 @@ async def test_personal_stop_does_not_promote_or_pause_jokes_for_others():
     other = await read(sql, -1, 13)
     assert not other.stopped and not other.favorite and not other.hint()
     assert other.shared == 1
+
+
+def test_breakdown_matches_four_styles_without_disclosing_chat():
+    from services.jarvis_humor import breakdown
+    rows = [(1, 1, "Я же бот. Помнишь секретный текст?", 9, "liked", 1),
+            (1, 1, "Я же бот. Помнишь секретный текст?", 9, "laugh", 1),
+            (2, 2, "Срочные новости", 8, "laugh", 2),
+            (2, 2, "Срочные новости", 9, "laugh", 2),
+            (2, 2, "Срочные новости", 7, "cool", 2),
+            (3, 3, LINE, None, None, None),
+            (4, 4, "секретный текст", 8, "liked", 4),
+            (4, 4, "секретный текст", 9, "laugh", 4)]
+    report = breakdown(rows)
+    assert "секретный" not in report and "за неделю — 4" in report
+    for style in ("самоирония про ИИ", "отсылка к прошлому"):
+        assert style + " — 1 / 1 / 0 / 0" in report
+    assert "псевдоновости — 1 / 1 / 0 / 1" in report
+    assert "шуточный вердикт — 1 / 0 / 0 / 0" in report
+    assert "без метки — 1 / 1 / 1 / 0" in report
+    assert "второго минуса" not in report
+
+
+@pytest.mark.asyncio
+async def test_two_distinct_misses_replay_and_withdrawal(local_db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace as NS
+    from handlers.moltbot_handlers import MoltbotHandlers
+    from services import jarvis_humor as humor, jarvis_personality as social
+
+    monkeypatch.setenv("JARVIS_PERSONALITY", "inject")
+    monkeypatch.setenv("JARVIS_PERSONALITY_CHAT_ID", "-11")
+    sql = local_db.execute_query_strict
+    for statement in social.SCHEMA:
+        await sql(statement)
+    await sql("""CREATE TABLE messages (id bigserial, chat_id bigint, message_id bigint,
+               user_id bigint, name text, message_text text, timestamp timestamp)""")
+    await sql("CREATE TABLE llm_traces(chat_id bigint, reply_message_id bigint, kind text)")
+    start = datetime.now(timezone.utc) - timedelta(hours=2)
+    for i, line in enumerate((LINE, "Вердикт пельменю", "всё готово", "ладно", "спасибо",
+                              "в другой раз", "Вердикт суда"), 1):
+        await sql("INSERT INTO messages(chat_id,message_id,user_id,name,message_text,timestamp) "
+                  "VALUES (-11,%s,0,'Jarvis',%s,%s)", (i, line, (start+timedelta(minutes=i)).replace(tzinfo=None)))
+        await sql("INSERT INTO llm_traces VALUES (-11,%s,%s)", (i, "persona" if i < 7 else "reaction"))
+    h = object.__new__(MoltbotHandlers)
+    h.personality = PersonalityService(local_db)
+    h._trace_for_message = AsyncMock(return_value=(True, None))
+    h._store_feedback = AsyncMock()
+    h._record_human_reaction = AsyncMock()
+
+    async def react(mid, actor, when, emoji):
+        old = [] if emoji else [NS(type="emoji", emoji="👎")]
+        new = [NS(type="emoji", emoji=emoji)] if emoji else []
+        await h._record_reaction_feedback(NS(chat=NS(id=-11), user=NS(id=actor, is_bot=False),
+            message_id=mid, date=start+timedelta(minutes=when), old_reaction=old, new_reaction=new))
+
+    await react(1, 10, 1, "👎")
+    await react(1, 10, 1, "👎")
+    await react(1, 11, 2, "👎")
+    result = await humor.read(sql, -11)
+    assert result.replies == 1 and not result.rest
+    await react(2, 12, 3.5, "👎")
+    result = await humor.read(sql, -11, 10)
+    assert result.rest == ("шуточный вердикт",)
+    assert "вердикт" in result.hint()
+    report = humor.breakdown(await sql(humor.BREAKDOWN, (-11,)))
+    assert "шуточный вердикт — 2 / 2 / 0 / 2" in report
+    assert "До второго минуса — 2 из 3, после — 0 из 3" in report
+    await react(2, 12, 7, None)
+    await react(2, 12, 3.5, "👎")  # late duplicate cannot restore the removed vote
+    assert not (await humor.read(sql, -11, 10)).hint()
+    report = humor.breakdown(await sql(humor.BREAKDOWN, (-11,)))
+    assert "шуточный вердикт — 2 / 1 / 0 / 1" in report and "второго минуса" not in report
+    assert not await sql(humor.BREAKDOWN, (-12,))

@@ -191,6 +191,12 @@ class JarvisSprint:
                 return await m.answer("Анализ юмора выключен.")
             result = await jarvis_humor.read(self.sql, chat)
             report = result.report()
+            try:
+                replies = await self.sql(jarvis_humor.BREAKDOWN, (chat,))
+                report += "\n\n" + jarvis_humor.breakdown(replies) + "\n"
+            except Exception:
+                log.warning("Humor breakdown unavailable", exc_info=True)
+                report += "\nРазбивка по приёмам временно недоступна."
             if jarvis_style.active(chat):
                 try:
                     context = await self.sql(jarvis_humor.CONTEXT, (chat,))

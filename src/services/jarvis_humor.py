@@ -63,6 +63,17 @@ class Review:
                 "Приёмы определяю по словам. Молчание не учитываю.")
 
 
+def vote_result(voters):
+    """Combine channels per person. A negative signal vetoes a shared win."""
+    bad = any(s & {"cool", "stop"} for s in voters.values())
+    shared = not bad and sum(bool(s & {"laugh", "liked"}) for s in voters.values()) >= 2
+    return bad, shared
+
+
+def techniques(text):
+    return tuple(label for label, pattern in STYLES.items() if re.search(pattern, text, re.I))
+
+
 def review(rows):
     recent = {}
     votes = defaultdict(lambda: defaultdict(set))
@@ -83,25 +94,22 @@ def review(rows):
     paused = set()
     for target, voters in votes.items():
         line = lines[target]
-        bad = any(s & {"cool", "stop"} for s in voters.values())
+        bad, won = vote_result(voters)
         stop = any("stop" in s for s in voters.values())
         stopped |= stop
-        supporters = sum(bool(s & {"laugh", "liked"}) and not s & {"cool", "stop"}
-                         for s in voters.values())
-        shared += supporters >= 2 and not bad
+        shared += won
         if bad:
             words = re.findall(r"[а-яёa-z]+", line)
             for triple in zip(words, words[1:], words[2:]):
                 if sum(map(len, triple)) >= 14:
                     repeats[triple].add(target)
-        for label, pattern in STYLES.items():
-            if re.search(pattern, line):
-                if stop:
-                    paused.add(label)
-                if bad:
-                    rejected[label].add(target)
-                elif supporters >= 2:
-                    wins[label].add(target)
+        for label in techniques(line):
+            if stop:
+                paused.add(label)
+            if bad:
+                rejected[label].add(target)
+            elif won:
+                wins[label].add(target)
     rest = tuple(k for k in STYLES if k in paused or len(rejected[k]) >= 2)
     favorite = max((k for k in STYLES if len(wins[k]) >= 2 and not rejected[k]),
                    key=lambda k: len(wins[k]), default="")
@@ -169,3 +177,61 @@ def context_report(rows):
             continued.add(target)
     return (f"Наблюдение за 7 дней · возможных продолжений — {len(continued)}\n"
             f"Смех рядом без ответа — {len(nearby)}. Оба показателя вне голосования.")
+
+
+# Only the private admin report reads the full denominator. Limit complete
+# replies before joining votes so multiple channels can't evict another reply.
+BREAKDOWN = """WITH replies AS (
+    SELECT m.id, m.chat_id, m.message_id, left(m.message_text,500) AS line,
+           m.timestamp AT TIME ZONE 'UTC' AS sent
+    FROM messages m
+    WHERE m.chat_id=%s AND m.user_id=0 AND m.name='Jarvis'
+      AND m.timestamp > (now() AT TIME ZONE 'UTC')-interval '7 days'
+      AND EXISTS (SELECT 1 FROM llm_traces t WHERE t.chat_id=m.chat_id
+                  AND t.reply_message_id=m.message_id AND t.kind='persona')
+    ORDER BY m.timestamp DESC,m.id DESC LIMIT 600)
+    SELECT r.message_id,r.sent,r.line,e.actor,e.signal,e.at_time
+    FROM replies r LEFT JOIN jarvis_social_events e
+      ON e.chat_id=r.chat_id AND e.target=r.message_id AND e.source_row=r.id
+      AND e.owner_id=0 AND e.signal IN ('laugh','liked','cool','stop')
+      AND e.at_time>now()-interval '7 days'
+    ORDER BY r.sent,r.id"""
+
+
+def breakdown(rows):
+    sent, labels, negative_at = {}, {}, {}
+    votes = defaultdict(lambda: defaultdict(set))
+    for target, stamp, text, actor, signal, when in rows:
+        if target not in sent:
+            sent[target] = stamp
+            labels[target] = techniques(text or "") or ("без метки",)
+        if actor is None:
+            continue
+        votes[target][actor].add(signal)
+        # Personal stops are not evidence of two separate failed jokes.
+        if signal == "cool":
+            negative_at[target] = min(negative_at.get(target, when), when)
+
+    lines = [f"Ответы Джарвиса за неделю — {len(sent)}" + (" (последние 600)" if len(sent) == 600 else ""),
+             "Всего / оценили / поддержали двое или больше / негатив"]
+    for label in (*STYLES, "без метки"):
+        matches = {mid for mid in sent if label in labels[mid]}
+        rated = matches.intersection(votes)
+        results = [vote_result(votes[mid]) for mid in rated]
+        lines.append(f"{label} — {len(matches)} / {len(rated)} / "
+                     f"{sum(win for _, win in results)} / {sum(bad for bad, _ in results)}")
+        negatives = sorted(negative_at[mid] for mid in matches if mid in negative_at)
+        if label == "без метки" or len(negatives) < 2:
+            continue
+        # Compare actual send times around the second negative vote, not the
+        # time the second joke was posted. Late feedback must not move replies.
+        cutoff = negatives[1]
+        before = [mid for mid in sent if sent[mid] <= cutoff][-3:]
+        after = [mid for mid in sent if sent[mid] > cutoff][:3]
+        if before and after:
+            lines.append(f"  До второго минуса — {len(matches.intersection(before))} из {len(before)}, "
+                         f"после — {len(matches.intersection(after))} из {len(after)}.")
+        else:
+            lines.append("  Пока мало ответов для сравнения до и после второго минуса.")
+    lines.append("Один ответ может содержать несколько приёмов. Без метки — приём не распознан.")
+    return "\n".join(lines)
