@@ -1706,7 +1706,8 @@ class MoltbotHandlers:
             game = jarvis_grounding.hint(user_text, history, datetime.now(jarvis_life.KYIV).date())
         vow = self._vow_overlay(chat_id)
         repetition = self._repetition_hint(history)
-        voice = (jarvis_voice.cue(state, user_text, history, blocked=bool(vow or repetition))
+        voice = (jarvis_voice.cue(state, user_text, history, blocked=bool(vow or repetition),
+                                  bot_names=self._BOT_NAMES)
                  if state and getattr(state, "voice_mode", "") else "")
         memory_block = await self._retrieve_memory(sender_name, user_text, chat_id)
         snapshot = self._get_context_builder().build(

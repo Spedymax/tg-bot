@@ -317,6 +317,15 @@ class PersonalityService:
             log.info("Style shadow: %d samples, %d candidates, %d chains, %d across days",
                      count, len(candidates), len(chains), sum(c.days > 1 for c in chains))
 
+            from services import jarvis_voice, jarvis_growth
+            if jarvis_voice.mode(group()) != "off":
+                try:
+                    window = await sql(jarvis_voice.WINDOW, (group(),)) if count else []
+                    review = await asyncio.to_thread(jarvis_growth.replay, window, jarvis_voice.approved())
+                    log.info("Jarvis V40: %s", review.report().replace("\n", " "))
+                except Exception:
+                    log.warning("Growth replay unavailable", exc_info=True)
+
     async def record(self, chat, user, target, channel, signal, when):
         if not active(chat) or not user or user <= 0 or not signal:
             return

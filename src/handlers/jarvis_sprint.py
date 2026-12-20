@@ -189,6 +189,13 @@ class JarvisSprint:
             chat = jarvis_personality.group()
             if not enabled("HUMOR") or not jarvis_personality.active(chat):
                 return await m.answer("Анализ юмора выключен.")
+            if m.text.split()[1:] == ["growth"]:
+                if jarvis_voice.mode(chat) == "off":
+                    return await m.answer("Для сравнения нужен активный режим стиля и голоса.")
+                from services import jarvis_growth
+                rows = await self.sql(jarvis_voice.WINDOW, (chat,))
+                review = await to_thread(jarvis_growth.replay, rows, jarvis_voice.approved())
+                return await m.answer(review.report(), protect_content=True)
             result = await jarvis_humor.read(self.sql, chat)
             report = result.report()
             try:

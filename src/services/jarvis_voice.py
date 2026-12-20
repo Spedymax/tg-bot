@@ -35,10 +35,12 @@ def approved():
     return set(MOVES).intersection(m.strip() for m in os.getenv("JARVIS_VOICE_MOVES", "").split(","))
 
 
-def select(text, allowed):
-    if (not text or len(text) > 180 or "\n" in text or hold_reason([text])
-            or HELP.search(text) or not PLAY.search(text)):
-        return None
+PICKUP = re.compile(r"\b(?:подхвати|продолжи|докрути|добей) (?:этот |эту )?(?:прикол|шутку|мем|рофл)\b", re.I)
+END = re.compile(r"\b(?:проехали|забей|шутка закончилась|не продолжай|смени тему|харе|хорош уже|не подхватывай|не докручивай|не надо шуток)\b", re.I)
+FOLLOW = "Подхвати последнюю деталь своей новой мыслью. Не пересказывай завязку и не повторяй развязку."
+
+
+def topic(text, allowed):
     if "tech" in allowed and GAME.search(text):
         return "tech"
     if ("mix" in allowed and re.search("[а-яё]", text, re.I)
@@ -49,24 +51,67 @@ def select(text, allowed):
     return None
 
 
-def cue(state, text, history, *, blocked=False):
-    if (blocked or not state.voice_mode or state.humor or state.player_info
-            or state.tone == "пауза" or state.tone.startswith("сдержаннее")
-            or state.mood.startswith("тихое")):
-        return ""
-    move = select(text, approved())
+def select(text, allowed, recent=()):
+    """Recent lines are newest first. Only an explicit pickup can borrow a topic."""
+    if (not text or len(text) > 180 or "\n" in text or not PLAY.search(text)
+            or hold_reason([text, *recent]) or any(HELP.search(t) or END.search(t) for t in (text, *recent))
+            or (recent and hold_reason([recent[0]]))):
+        return None
+    move = topic(text, allowed)
+    if not move and PICKUP.search(text):
+        for line in recent[:2]:
+            if not style.usable(line):
+                break
+            move = topic(line, allowed)
+            if move:
+                break
+    return move
+
+
+def wording(move, pickup, compact=False):
     if not move:
         return ""
-    recent = [line.split(": ", 1)[-1] for line in reversed((history or [])[-7:])]
-    if hold_reason([text, *recent]) or any(HELP.search(line) for line in recent):
+    length = ("До семи слов, без эмодзи и точки в конце." if compact
+              else "Одна короткая реплика своими словами.")
+    return " ".join(filter(None, ("Если уместно, " + MOVES[move], FOLLOW if pickup else "",
+                                  length, "Не копируй друзей и не объясняй шутку.")))
+
+
+def cue(state, text, history, *, blocked=False, bot_names=("Jarvis", "Джарвис")):
+    if (blocked or not state.voice_mode or state.humor or state.player_info
+            or state.opinion or state.goal_info or state.tone == "пауза"
+            or state.tone.startswith("сдержаннее") or state.mood.startswith("тихое")):
+        return ""
+    from services.context_builder import ContextBuilder
+    recent = []
+    earlier = []
+    for line in reversed((history or [])[-7:]):
+        line = ContextBuilder._TIMESTAMP_PREFIX.sub("", line)
+        name, sep, body = line.partition(": ")
+        if name in bot_names:
+            if not recent:
+                return ""
+            earlier.append(body)
+            continue
+        if earlier:
+            earlier.append(body if sep else line)
+        else:
+            recent.append(body if sep else line)
+    if earlier and (hold_reason([text, *earlier]) or any(HELP.search(t) or END.search(t) for t in earlier)):
+        return ""
+    move = select(text, approved(), recent)
+    if not move:
         return ""
     if state.voice_mode == "shadow":
         log.info("Jarvis voice candidate: %s", move)
         return ""
     if state.voice_mode != "inject":
         return ""
-    return ("Если уместно, " + MOVES[move] +
-            " Одна короткая реплика своими словами. Не копируй друзей и не объясняй шутку.")
+    return wording(move, bool(recent and PICKUP.search(text)), compact_enabled())
+
+
+def compact_enabled():
+    return os.getenv("JARVIS_VOICE_VARIANT") == "compact"
 
 
 # Compare eligible messages with genuine persona replies in database order.

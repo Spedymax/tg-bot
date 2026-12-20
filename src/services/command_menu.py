@@ -187,7 +187,7 @@ def menu(archive, chat=None, *, private=False, admin=False, prompt_admin=False):
         if social.active(social.group()):
             items["jarvis_state"] = "Настроение и отношения Джарвиса"
         if enabled("HUMOR") and social.active(social.group()):
-            items["humor"] = "Какие шутки зашли за неделю"
+            items["humor"] = "Юмор за неделю · /humor growth — сравнение стиля"
     items.update(PUBLIC)
     items.update(GAMES)
     items.update({"court_test": "Пробное заседание"} if private else {"court": "Открыть заседание суда"})

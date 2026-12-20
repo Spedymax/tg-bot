@@ -88,3 +88,31 @@ def test_adoption_is_not_bot_repetition_or_a_preexisting_phrase():
     assert voice.adoption([row(1, 4), row(1, 3), origin]) == (1, 0)
     assert voice.adoption([row(2, 4), row(1, 3), origin]) == (1, 1)
     assert "картофельный" not in voice.report((1, 1))
+
+
+def test_pickup_and_endings(monkeypatch):
+    story = ["[11:00] А: заказал диван", "Б: приехала только инструкция"]
+    ask = "Джарвис, продолжи прикол"
+    hint = voice.cue(STATE, ask, story)
+    assert voice.FOLLOW in hint and voice.MOVES["logistics"] in hint
+    assert "инструкция" not in hint and "диван" not in hint
+    assert not voice.cue(STATE, "прикол", story)
+    for end in ("ахахах", "😂", "ща объясню", "проехали", "стоп", "не продолжай", "без шуток"):
+        assert not voice.cue(STATE, ask, story + ["Б: " + end])
+    assert not voice.cue(STATE, TEXT, ["[11:02] Jarvis: уже отвечал"])
+    assert not voice.cue(STATE, TEXT, ["А: стоп", "Jarvis: понял", "Б: привет"])
+    assert not voice.cue(STATE, ask, story + ["Jarvis: закончили", "Б: другая тема"])
+    monkeypatch.setenv("JARVIS_VOICE_MOVES", "tech")
+    assert not voice.cue(STATE, ask, story)
+    assert voice.MOVES["tech"] in voice.cue(STATE, ask, ["А: катка на калькуляторе"])
+
+
+def test_preset_switch_and_rollback(monkeypatch):
+    monkeypatch.delenv("JARVIS_VOICE_VARIANT", raising=False)
+    base = voice.cue(STATE, TEXT, [])
+    monkeypatch.setenv("JARVIS_VOICE_VARIANT", "compact")
+    assert "семи слов" in voice.cue(STATE, TEXT, [])
+    assert not voice.cue(STATE, TEXT, ["А: хватит"])
+    assert not voice.cue(replace(STATE, voice_mode="shadow"), TEXT, [])
+    monkeypatch.setenv("JARVIS_VOICE_VARIANT", "anything")
+    assert voice.cue(STATE, TEXT, []) == base
