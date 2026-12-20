@@ -1,19 +1,84 @@
-from datetime import date
+import asyncio
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from services.boss_service import BossService
-from services.jarvis_economy import Economy, shopping
+from services.jarvis_economy import Economy, shopping, BASIC, GEAR, PREFERENCES, TOTALS, account_summary
+from services.jarvis_life import KYIV, job
+from services.jarvis_player import Player as JarvisPlayer
 from services import slot_account as slots
 
 
-def test_shop():
-    assert shopping(14, 0) == (None, 0)
-    assert shopping(15, 0)[1] == 15
-    assert shopping(30, 1)[1] == 30
-    assert shopping(999, 3) == (None, 0)
+def test_shop(monkeypatch):
+    monkeypatch.setenv("JARVIS_AUTONOMY", "0")
+    day = date(2026, 12, 20)
+    assert shopping(day, 14, []).purchase() == (None, 0)
+    assert shopping(day, 15, []).purchase() == (BASIC[0], 15)
+    assert shopping(day, 30, [BASIC[0]]).purchase() == (BASIC[1], 30)
+    assert shopping(day, 999, BASIC).purchase() == (None, 0)
+    assert shopping(day, 15, [BASIC[1], "🍸 Шейкер"]).item == BASIC[0]
+
+
+def test_five_jobs_and_reserves(monkeypatch):
+    monkeypatch.setenv("JARVIS_AUTONOMY", "1")
+    targets = set()
+    for week in range(5):
+        day = date(2026, 12, 21) + timedelta(weeks=week)
+        plan = shopping(day, 0, [])
+        targets.add(plan.item)
+        assert plan.item == PREFERENCES[job(day)[0]][0]
+        threshold = plan.price + plan.floor
+        assert shopping(day, threshold-1, []).purchase() == (None, 0)
+        assert shopping(day, threshold, []).purchase() == (plan.item, plan.price)
+        assert shopping(day, threshold, [plan.item]).item != plan.item
+        assert shopping(day, 999, GEAR).purchase() == (None, 0)
+    assert len(targets) == 5
+
+
+@pytest.mark.asyncio
+async def test_real_concurrent_purchase(local_db, monkeypatch):
+    monkeypatch.setenv("JARVIS_AUTONOMY", "1")
+    monkeypatch.setenv("JARVIS_ECONOMY", "1")
+    monkeypatch.setenv("JARVIS_RAIDS", "0")
+    sql = local_db.execute_query_strict
+    await JarvisPlayer(sql).setup()
+    service = Economy(local_db, None, None)
+    await service.setup()
+    today = (await sql("SELECT (now() AT TIME ZONE 'Europe/Kyiv')::date"))[0][0]
+    await sql("""INSERT INTO jarvis_shifts(chat_id,day,pay,purchase,spent)
+                 VALUES(-1,%s,100,%s,30),(-2,%s,50,NULL,0)""",
+              (today-timedelta(days=1), BASIC[1], today))
+    plan = shopping(today, 75, [BASIC[1]])
+    replies = await asyncio.gather(*(service.solve(-1, today) for _ in range(3)))
+    assert sum("купил" in reply for reply in replies) == 1
+    assert await sql(TOTALS, (-1,)) == [(75-plan.price, [BASIC[1], plan.item], 0)]
+    assert await sql(TOTALS, (-2,)) == [(50, [], 0)]
+    assert await sql("SELECT count(*) FROM jarvis_wallet") == [(1,)]
+    assert account_summary(today, 75-plan.price, [BASIC[1], plan.item]) == await service.summary(-1)
+    assert f"−{plan.price} BTC за {plan.item}" in await service.history(-1)
+
+
+@pytest.mark.asyncio
+async def test_money_prompt(monkeypatch):
+    from services import jarvis_personality as social
+    for key in ("LIFE", "PLAYER", "ECONOMY", "AUTONOMY"):
+        monkeypatch.setenv("JARVIS_" + key, "1")
+    monkeypatch.setenv("JARVIS_PERSONALITY_CHAT_ID", "-11")
+    monkeypatch.setenv("JARVIS_PERSONALITY", "inject")
+    state = social.derive([], 1, datetime.now(KYIV))
+    sql = AsyncMock(return_value=[(22, [BASIC[1]], 0)])
+    question = "На что ты копишь?"
+    for text, chat in ((question, -12), ("Мне плохо, на что ты копишь?", -11), ("Привет", -11)):
+        assert await social.with_player(state, text, chat, sql) is state
+    sql.assert_not_awaited()
+    hint = (await social.with_player(state, question, -11, sql)).hint(question)
+    assert "22 BTC" in hint and "Плащ" in hint and "План недели" in hint
+    sql.assert_awaited_once_with(TOTALS, (-11,))
+    monkeypatch.setenv("JARVIS_ECONOMY", "0")
+    assert await social.with_player(state, question, -11, sql) is state
 
 
 @pytest.mark.asyncio
@@ -34,13 +99,14 @@ async def test_transaction_scope_and_rollback():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("raids", [True, False])
 async def test_shift(monkeypatch, raids):
+    monkeypatch.setenv("JARVIS_AUTONOMY", "0")
     monkeypatch.setenv("JARVIS_RAIDS", str(int(raids)))
     monkeypatch.setenv("JARVIS_ECONOMY", "1")
     boss = SimpleNamespace(enabled=True, deal_damage=AsyncMock(return_value={"event_id": 1, "damage": 10}))
     db, conn = MagicMock(), MagicMock()
     db.connection.return_value.__aenter__.return_value = conn
     conn.execute = AsyncMock(side_effect=[AsyncMock(fetchall=AsyncMock(return_value=[(1,)])),
-                                         AsyncMock(fetchall=AsyncMock(return_value=[(10, 0, 0)])),
+                                         AsyncMock(fetchall=AsyncMock(return_value=[(10, [], 0)])),
                                          None, AsyncMock(fetchall=AsyncMock(return_value=[]))])
     account = Economy(db, boss, 42)
     day = date.today()

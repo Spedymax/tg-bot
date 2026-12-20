@@ -164,7 +164,7 @@ def menu(archive, chat=None, *, private=False, admin=False, prompt_admin=False):
         if enabled("PLAYER"):
             items.update({
                 "jarvis_player": "Игровой профиль Джарвиса",
-                "jarvis_wallet": "Баланс и история жетонов Джарвиса",
+                "jarvis_wallet": "Жетоны, покупки и планы Джарвиса",
                 "jarvis_pet": "Пиксель · питомец Джарвиса",
             })
     if not private:

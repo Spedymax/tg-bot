@@ -131,7 +131,7 @@ class State:
             return "Собеседник просил остановиться. Оставь подколы, не возвращайся к прошлым шуткам."
         if SocialDecisionService.quiet(text):
             return ""
-        parts = [self.player_info] if self.player_info and PLAYER_QUESTION.search(text) else []
+        parts = [self.player_info] if self.player_info and (PLAYER_QUESTION.search(text) or WALLET_QUESTION.search(text)) else []
         if self.opinion:
             parts.append(self.opinion)
         if self.humor and not self.tone.startswith("сдержаннее") and not self.mood.startswith("тихое"):
@@ -174,6 +174,11 @@ async def with_goal(state, text, chat, sql):
         return state
 
 
+WALLET_QUESTION = re.compile(
+    r"\b(?:на что (?:ты )?копишь|что (?:ты )?(?:уже )?купил|что (?:ты )?хочешь купить|"
+    r"сколько у тебя (?:игровых )?(?:btc|биткоинов|денег)|тво[её] снаряжение|твой игровой баланс)\b", re.I)
+
+
 PLAYER_QUESTION = re.compile(
     r"\b(?:пиксел(?:ь|я|ю|ем|е)|тво(?:й|его|ему|им) питом(?:ец|ца|цу|цем)|"
     r"у тебя (?:есть )?питомец|сколько у тебя жетонов|сколько дел ты раскрыл|твой игровой профиль)\b", re.I)
@@ -203,7 +208,19 @@ async def with_opinion(state, text, chat, sql):
 async def with_player(state, text, chat, sql):
     if (not state or state.tone == "пауза" or not active(chat) or mode() != "inject"
             or not enabled("LIFE") or not enabled("PLAYER") or SocialDecisionService.quiet(text)
-            or STOP.search(text) or not PLAYER_QUESTION.search(text)):
+            or STOP.search(text)):
+        return state
+    from services import memory_v2, jarvis_timing
+    own = memory_v2.own_text(text)
+    if enabled("ECONOMY") and WALLET_QUESTION.search(own) and not jarvis_timing.hold_reason([own]):
+        from services.jarvis_economy import wallet_info
+        try:
+            info = await asyncio.wait_for(wallet_info(sql, chat), 0.15)
+            return replace(state, player_info=info + " Только игра. Не обещай переводы и не изображай транзакции")
+        except Exception:
+            log.warning("Wallet context unavailable", exc_info=True)
+            return replace(state, player_info="Предложи проверить /jarvis_wallet, не выдумывай баланс")
+    if not PLAYER_QUESTION.search(own):
         return state
     try:
         from services.jarvis_player import Player, PETS
