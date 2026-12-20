@@ -220,6 +220,9 @@ async def _main():
     moltbot_h.start_weekly_analytics_scheduler(Settings.CHAT_IDS['main'])
     weekly_highlight_h.start_scheduler(Settings.CHAT_IDS['main'])
     daily_prophecy_h.start_scheduler(Settings.CHAT_IDS['main'])
+    if enabled("LIFE"):
+        daily_prophecy_h._scheduler.add_job(life_h.archive_evening, 'cron', hour=21, minute=0,
+                                             id='jarvis-diary', coalesce=True, max_instances=1)
     if autonomy:
         daily_prophecy_h._scheduler.add_job(autonomy.tick, 'interval', minutes=10,
                                              id='jarvis-life', coalesce=True, max_instances=1)

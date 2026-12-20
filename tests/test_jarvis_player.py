@@ -39,7 +39,9 @@ async def test_profile_menu(player, monkeypatch):
         assert len(group) <= 100 and cmds <= {c.command for c in group}
         assert not cmds & {c.command for c in menu(-11, private=True, admin=admin)}
     await h.setup()
-    assert h.sql.await_count == 2
+    from services.jarvis_journal import SCHEMA, SAVE
+    assert h.sql.await_args_list[0].args[0] == SCHEMA
+    assert len([c for c in h.sql.await_args_list if c.args[0] not in (SCHEMA, SAVE)]) == 2
     h.sql.return_value = []
     await h.show(m)
     assert "Пиксель" in m.answer.await_args.args[0]
@@ -50,7 +52,7 @@ async def test_profile_menu(player, monkeypatch):
     assert not cmds & {c.command for c in menu(-11, -11)}
     off = LifeHandlers(AsyncMock())
     await off.setup()
-    off.sql.assert_not_called()
+    assert all(c.args[0] in (SCHEMA, SAVE) for c in off.sql.await_args_list)
 
 
 @pytest.mark.asyncio

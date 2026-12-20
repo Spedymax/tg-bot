@@ -235,7 +235,7 @@ class Autonomy:
                 role = life.job(day)
                 return "job", f"💼 На этой неделе я {role[0].lower()}. {role[1]}"
             if day.weekday() in (1, 2) and fresh("dream"):
-                return "dream", (await life.read(self.sql, self.chat, now)).dream()
+                return "dream", await self.handler.story(self.chat, now, "dream")
         elif now.hour < 18:
             if fresh("case") and (not profile or profile.last_case != day):
                 return "case", None
@@ -259,7 +259,7 @@ class Autonomy:
             if day.day >= 25 and fresh("goal"):
                 return "goal", (await life.read(self.sql, self.chat, now)).goal()
             if fresh("diary") and day.weekday() in (0, 2, 4, 6):
-                return "diary", (await life.read(self.sql, self.chat, now)).diary(1)
+                return "diary", await self.handler.story(self.chat, now, "diary")
         return None
 
     async def tick(self, now=None):

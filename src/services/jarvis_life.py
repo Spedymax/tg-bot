@@ -64,33 +64,41 @@ def job(day):
     return JOBS[(monday(day).toordinal() // 7) % len(JOBS)]
 
 
+def chapter(day):
+    role = job(day)
+    tue, thu, fri, sat = INTERLUDES[role[0]]
+    line = (role[1], tue, role[2], thu, fri, sat, role[3])[day.weekday()]
+    return role[0], line, ASIDES[(day.toordinal() + day.toordinal() // 7) % len(ASIDES)]
+
+
 @dataclass(frozen=True)
 class Life:
     today: date
     days: dict[date, tuple[int, int]]
 
-    def diary(self, ago):
+    def diary(self, ago, page=None, facts=(), motif=""):
         day = self.today - timedelta(days=ago)
         replies, searches = self.days.get(day, (0, 0))
-        role = job(day)
-        tue, thu, fri, sat = INTERLUDES[role[0]]
-        chapter = (role[1], tue, role[2], thu, fri, sat, role[3])[day.weekday()]
-        entry = (f"Ответов за день — {replies}, поисков — {searches}." if replies
-                 else "В журнале ни одного моего ответа. День тишины.")
-        return (f"📓 {day:%d.%m.%Y} · {role[0]} · игровая запись\n{entry}\n"
-                f"{chapter}\n{ASIDES[(day.toordinal() + day.toordinal() // 7) % len(ASIDES)]}")
+        role, scene, aside = page or chapter(day)
+        entry = (f"Ответов — {replies}, поисков — {searches}." if replies
+                 else "Моих ответов в журнале нет.")
+        return (f"📓 {day:%d.%m.%Y} · {role}\n"
+                f"В журнале · {' '.join((*facts, entry))}\n"
+                f"Выдумка · {scene} {motif or aside}")
 
-    def dream(self):
+    def dream(self, motifs=()):
         end = monday(self.today)
         start = end - timedelta(days=7)
         replies = sum(n for day, (n, _) in self.days.items() if start <= day < end)
         searches = sum(n for day, (_, n) in self.days.items() if start <= day < end)
         scene = (f"после каждого моего ответа распечатывался билет. В кармане их оказалось {replies}"
                  if replies else "весь интернет ушёл в отпуск и оставил мне ключи")
+        if motifs:
+            scene = ". А потом ".join(motifs)
         ending = ("Я полез искать толкование сна. Поисковик тоже спал." if searches
                   else "Проснулся, когда будильник попросил доказать, что я человек.")
         return (f"🌙 Сон недели · с {end:%d.%m} · выдумка\nМне снилось, что {scene}. "
-                f"А потом выяснилось, что {job(start)[4]}. {ending}")
+                f"Под утро выяснилось, что {job(start)[4]}. {ending}")
 
     def goal(self):
         start = self.today.replace(day=1)

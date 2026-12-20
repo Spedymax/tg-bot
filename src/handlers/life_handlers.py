@@ -1,6 +1,6 @@
 """On-demand story pages, no proactive messages or paid calls."""
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from aiogram import F, Router
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -8,9 +8,9 @@ from services.jarvis_case import case_for
 from services.jarvis_player import Player, PETS
 from aiogram.filters import Command, StateFilter
 
-from handlers.jarvis_sprint import emoji_only
+from handlers.jarvis_sprint import emoji_only, quote_chat
 from services.ai_budget import enabled
-from services import jarvis_life as life, jarvis_personality as social, jarvis_opinions
+from services import jarvis_journal as journal, jarvis_life as life, jarvis_personality as social, jarvis_opinions
 
 
 log = logging.getLogger(__name__)
@@ -35,10 +35,26 @@ class LifeHandlers:
             self.router.callback_query.register(self.care, F.data.startswith("jcare:"))
 
     async def setup(self):
+        await self.sql(journal.SCHEMA)
+        if chat := social.group():
+            now = datetime.now(life.KYIV)
+            await journal.save(self.sql, chat, now.date() - timedelta(days=1))
+            if now.hour >= 18:
+                await journal.save(self.sql, chat, now.date())
         if self.player:
             await self.player.setup()
             if self.economy:
                 await self.economy.setup()
+
+    async def archive_evening(self):
+        if enabled("LIFE") and (chat := social.group()):
+            await journal.evening(self.sql, chat)
+
+    async def story(self, chat, now, kind, arg="0"):
+        quotes = chat == quote_chat()
+        if kind == "dream":
+            return await journal.dream(self.sql, chat, now, quotes)
+        return await journal.diary(self.sql, chat, now, arg, quotes)
 
     async def care(self, call):
         today = datetime.now(life.KYIV).date()
@@ -145,21 +161,24 @@ class LifeHandlers:
             return await self.profile(m, cmd)
         if cmd == "/case":
             return await self.investigation(m)
-        if cmd == "/diary" and len(parts) > 1 and (len(parts) != 2 or parts[1] not in tuple("1234567")):
-            return await m.answer("/diary — вчерашняя страница. /diary 1–7 — сколько дней назад.")
-        state = await life.read(self.sql, m.chat.id)
-        if cmd == "/diary":
-            text = state.diary(int(parts[1]) if len(parts) == 2 else 1)
-        elif cmd == "/dream":
-            text = state.dream()
+        now = datetime.now(life.KYIV)
+        arg = " ".join(parts[1:]) or "1"
+        if cmd in ("/diary", "/dream"):
+            try:
+                text = await self.story(m.chat.id, now, cmd[1:], arg)
+            except Exception:
+                log.exception("Jarvis journal unavailable")
+                return await m.answer("Не могу открыть журнал. Попробуй чуть позже.")
+            if cmd == "/diary" and not text.startswith("📓"):
+                return await m.answer(text, parse_mode=None, protect_content=True)
         elif cmd == "/goal":
-            text = state.goal()
+            text = (await life.read(self.sql, m.chat.id, now)).goal()
         else:
-            role = life.job(state.today)
+            role = life.job(now.date())
             text = (f"💼 Игровая профессия недели — {role[0]}. {role[1]}\n"
                     "/diary — вчерашняя запись · /dream — сон недели · /goal — цель месяца")
-        if self.autonomy and (cmd != "/diary" or parts[1:] in ([], ["1"])):
-            await self.autonomy.remember(m.chat.id, cmd[1:], state.today)
         sent = await m.answer(text, parse_mode=None, protect_content=True)
+        if self.autonomy and (cmd != "/diary" or arg in ("0", now.date().isoformat())):
+            await self.autonomy.remember(m.chat.id, cmd[1:], now.date())
         await life.remember_card(self.sql, m.chat.id, sent)
         return sent

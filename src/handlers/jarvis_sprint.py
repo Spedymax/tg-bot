@@ -336,7 +336,9 @@ class JarvisSprint:
                 if archived:
                     return await m.answer("Сохранил ссылку только для /onthisday. "
                                           "Убрать — /unquote ответом на оригинал.")
-        await m.answer("В игре и флешбэках! Убрать — /unquote ответом на оригинал."
+        diary_note = (" Тема может попасть в дневник и сон без цитирования."
+                      if enabled("LIFE") and enabled("FLASHBACKS") and m.chat.id == jarvis_personality.group() else "")
+        await m.answer("В игре и флешбэках!" + diary_note + " Убрать — /unquote ответом на оригинал."
                        if added else "Не нашёл исходную фразу в истории.")
 
     async def onthisday(self, m):
