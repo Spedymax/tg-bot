@@ -116,3 +116,15 @@ def test_preset_switch_and_rollback(monkeypatch):
     assert not voice.cue(replace(STATE, voice_mode="shadow"), TEXT, [])
     monkeypatch.setenv("JARVIS_VOICE_VARIANT", "anything")
     assert voice.cue(STATE, TEXT, []) == base
+
+
+@pytest.mark.parametrize("line", ["this is just bad bro", "кринж какой-то написал", "ну ты перегнул", "слишком токсично"])
+def test_accept_feedback_without_a_comeback(line):
+    assert social.text_signal(line) == "cool"
+    assert "не продолжай" in replace(STATE, humor="продолжай предыдущую тему").hint(line)
+    assert not voice.cue(STATE, TEXT, ["Друг: " + line])
+
+
+@pytest.mark.parametrize("line", ["not bad bro", "кринж какой-то в лобби", "this is bad weather", "он перегнул палку"])
+def test_no_false_negative_feedback(line):
+    assert social.text_signal(line) is None

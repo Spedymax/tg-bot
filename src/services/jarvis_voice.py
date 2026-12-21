@@ -53,8 +53,9 @@ def topic(text, allowed):
 
 def select(text, allowed, recent=()):
     """Recent lines are newest first. Only an explicit pickup can borrow a topic."""
+    from services.jarvis_personality import DISLIKE
     if (not text or len(text) > 180 or "\n" in text or not PLAY.search(text)
-            or hold_reason([text, *recent]) or any(HELP.search(t) or END.search(t) for t in (text, *recent))
+            or hold_reason([text, *recent]) or any(HELP.search(t) or END.search(t) or DISLIKE.search(t) for t in (text, *recent))
             or (recent and hold_reason([recent[0]]))):
         return None
     move = topic(text, allowed)
