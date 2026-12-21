@@ -210,12 +210,15 @@ async def overview(sql, chat):
 
 
 async def dashboard(sql, chat):
-    from services import jarvis_trials
+    from services import jarvis_trials, jarvis_ratings
     review, summary, ballot = await evaluate(sql, chat)
     await jarvis_trials.refresh(sql, chat, review)
     latest = await sql(jarvis_trials.LATEST, (chat,))
     buttons = []
     parts = [review.report(), summary, ballot]
+    if review.prompt_version and jarvis_ratings.active(chat):
+        marks = await sql(jarvis_ratings.READ, (chat,))
+        parts.append(jarvis_ratings.summary(marks, review.prompt_version))
     if latest:
         text, actions = jarvis_trials.card(latest[0])
         if latest[0][1] == "active":

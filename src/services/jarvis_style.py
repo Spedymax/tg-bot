@@ -6,7 +6,7 @@ import re
 from statistics import median
 
 from config.settings import Settings
-from services import jarvis_ballot
+from services import jarvis_ballot, jarvis_ratings
 from services.social_decision import SocialDecisionService
 
 SCHEMA = (
@@ -19,6 +19,7 @@ SCHEMA = (
         chat_id bigint, user_id bigint, message_id bigint, sent timestamptz NOT NULL,
         PRIMARY KEY(chat_id,message_id),
         FOREIGN KEY(chat_id,user_id) REFERENCES jarvis_style_members ON DELETE CASCADE)""",
+    jarvis_ratings.SCHEMA,
 )
 JOIN = """INSERT INTO jarvis_style_members(chat_id,user_id)
     SELECT %s,%s WHERE NOT EXISTS (SELECT 1 FROM jarvis_social_prefs

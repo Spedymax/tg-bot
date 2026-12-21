@@ -116,6 +116,8 @@ class OutgoingMessageLogger(BaseRequestMiddleware):
         # No duplicate of a consented quote or its answer options in AI history.
         text = _text_of(method)
         if author == "Архив чата":
+            if text.startswith(("Как ответил Джарвис?", "Ответь /rate", "Оценка доступна участникам стиля")):
+                return
             if isinstance(method, SendPoll):
                 text = ("[Опрос] Угадай продолжение" if method.question.startswith("Чем закончилось?")
                         else "[Опрос] Кто это написал?")
