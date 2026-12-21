@@ -1755,8 +1755,7 @@ class MoltbotHandlers:
                 trace.sections["personality"] = len(hint)
             if voice:
                 trace.sections["voice"] = len(voice)
-                trace.voice_variant = ("compact-v1" if state.compact_trial else
-                                       "manual" if jarvis_voice.compact_enabled() else "base")
+                trace.voice_variant = state.voice_trial or ("manual" if jarvis_voice.compact_enabled() else "base")
             trace.prompt_version = prompt_version
         return snapshot
 

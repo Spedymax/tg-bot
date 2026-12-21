@@ -111,3 +111,50 @@ def test_pagination_and_version_boundaries():
     assert first.count("https://t.me/c/") == 6 and "/humor review 2" in first
     assert "Повтор ×7" in first and "Сверить утверждение" not in first
     assert "V31 · #99" in ratings.report(rows, CHAT, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["personal", "cringe"])
+async def test_trial_requires_distinct_people_and_replies(local_db, monkeypatch, reason):
+    from services import jarvis_trials as trial, jarvis_growth as growth
+    monkeypatch.setenv("JARVIS_VOICE", "inject")
+    monkeypatch.setenv("JARVIS_VOICE_MOVES", "tech")
+    monkeypatch.delenv("JARVIS_VOICE_VARIANT", raising=False)
+    sql = await setup(local_db)
+    await sql("CREATE TABLE prompt_versions(id integer, created_at timestamptz DEFAULT now())")
+    await sql("INSERT INTO prompt_versions(id) VALUES(32)")
+    for statement in trial.SCHEMA:
+        await sql(statement)
+    await sql("INSERT INTO messages VALUES(0,%s,'Jarvis',3,1)", (CHAT,))
+    await sql("INSERT INTO llm_traces VALUES (%s,3,'persona',31)", (CHAT,))
+    review = growth.Review(10, 2, 1, 0, 0, 2, prompt_version=32)
+
+    async def refresh():
+        await trial.refresh(sql, CHAT, review, rated=True)
+        return await sql(trial.LATEST, (CHAT,))
+
+    for uid in (12, 13):
+        await ratings.rate(sql, CHAT, uid, f"jrate:2:{reason}")
+    assert not await refresh()
+    await ratings.rate(sql, CHAT, 13, f"jrate:3:{reason}")
+    assert not await refresh()  # V31 doesn't count towards V32
+    await sql("UPDATE llm_traces SET prompt_version=32 WHERE reply_message_id=3")
+    await ratings.rate(sql, CHAT, 12, "jrate:2:clear")
+    assert not await refresh()  # only one voter
+    await ratings.rate(sql, CHAT, 12, "jrate:2:repeat")
+    assert not await refresh()
+    await ratings.rate(sql, CHAT, 12, f"jrate:2:{reason}")
+    row, = await refresh()
+    assert row[6] == "scene-v1" and row[1] == "pending"
+    assert (await refresh())[0][0] == row[0]
+    assert await sql(trial.MEMBER, (CHAT,12)) == [("",)]
+    yes = trial.card(row)[1][0][1]
+    assert not await trial.decide(sql, CHAT, 12, yes)
+    assert await trial.decide(sql, CHAT, 11, yes)
+    assert await sql(trial.MEMBER, (CHAT,12)) == [("scene-v1",)]
+    await ratings.rate(sql, CHAT, 12, "jrate:2:clear")
+    await ratings.rate(sql, CHAT, 13, "jrate:2:clear")
+    assert await sql(trial.MEMBER, (CHAT,12)) == [("",)]
+    await ratings.rate(sql, CHAT, 12, f"jrate:2:{reason}")
+    assert (await refresh())[0][1] == "withdrawn"
+    assert await sql("SELECT rating_targets FROM jarvis_voice_trials") == [(None,)]

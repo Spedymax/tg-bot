@@ -45,17 +45,17 @@ async def test_review_race_rollback_and_cooldown(local_db):
     yes, no = trial.card(row)[1]
     assert not await trial.decide(sql, CHAT, 43, yes[1])
     assert not await trial.decide(sql, CHAT-1, 42, yes[1])
-    assert await sql(trial.MEMBER, (CHAT,42)) == [(False,)]
+    assert await sql(trial.MEMBER, (CHAT,42)) == [("",)]
     assert sum(await asyncio.gather(*(trial.decide(sql, CHAT, 42, yes[1]) for _ in range(3)))) == 1
     assert not await trial.decide(sql, CHAT, 42, no[1])
-    assert await sql(trial.MEMBER, (CHAT,43)) == [(True,)]
+    assert await sql(trial.MEMBER, (CHAT,43)) == [("compact-v1",)]
     assert not await sql(trial.MEMBER, (CHAT,44))
     row, = await sql(trial.LATEST, (CHAT,))
     undo = trial.card(row)[1][0][1]
     assert await trial.decide(sql, CHAT, 42, undo)
     assert not await trial.decide(sql, CHAT, 42, undo)
     await trial.refresh(sql, CHAT, READY)
-    assert await sql(trial.MEMBER, (CHAT,42)) == [(False,)]
+    assert await sql(trial.MEMBER, (CHAT,42)) == [("",)]
     assert (await sql(trial.LATEST, (CHAT,)))[0][1] == "reverted"
 
 
@@ -77,7 +77,7 @@ async def test_end_conditions(local_db, reason):
             await sql("INSERT INTO jarvis_style_members(chat_id,user_id) VALUES(%s,43)", (CHAT,))
         else:
             await sql("UPDATE jarvis_voice_trials SET decided=now()-interval '169 hours'")
-    assert await sql(trial.MEMBER, (CHAT,42)) == [(False,)]
+    assert await sql(trial.MEMBER, (CHAT,42)) == [("",)]
     assert not await trial.decide(sql, CHAT, 42, yes[1])
     await trial.refresh(sql, CHAT, READY)
     row, = await sql(trial.LATEST, (CHAT,))
@@ -141,7 +141,7 @@ async def test_new_identity_invalidates_trials(local_db, started):
         assert await trial.decide(sql, CHAT, 42, yes)
     await sql("INSERT INTO prompt_versions(id) VALUES(33)")
     assert not await trial.decide(sql, CHAT, 42, yes)
-    assert await sql(trial.MEMBER, (CHAT,42)) == [(False,)]
+    assert await sql(trial.MEMBER, (CHAT,42)) == [("",)]
     await trial.refresh(sql, CHAT, READY)
     assert (await sql(trial.LATEST, (CHAT,)))[0][1] == "withdrawn"
     await trial.refresh(sql, CHAT, replace(READY, prompt_version=33))

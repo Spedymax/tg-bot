@@ -212,15 +212,19 @@ async def overview(sql, chat):
 async def dashboard(sql, chat):
     from services import jarvis_trials, jarvis_ratings
     review, summary, ballot = await evaluate(sql, chat)
-    await jarvis_trials.refresh(sql, chat, review)
+    marks = []
+    if review.prompt_version and jarvis_ratings.active(chat):
+        marks = await sql(jarvis_ratings.READ, (chat,))
+    await jarvis_trials.refresh(sql, chat, review, rated=bool(marks))
     latest = await sql(jarvis_trials.LATEST, (chat,))
     buttons = []
     parts = [review.report(), summary, ballot]
     if review.prompt_version and jarvis_ratings.active(chat):
-        marks = await sql(jarvis_ratings.READ, (chat,))
         parts.append(jarvis_ratings.summary(marks, review.prompt_version))
     if latest:
         text, actions = jarvis_trials.card(latest[0])
+        if latest[0][1] == "pending" and latest[0][6] == "scene-v1":
+            parts[0] = "🧪 Приоритет у прямых оценок друзей. Одновременно проводится только одна проба."
         if latest[0][1] == "active":
             parts[0] = "🧪 V40 · сравнение во время пробы. Статистика версии включает период до запуска."
         parts.append(text)

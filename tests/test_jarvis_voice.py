@@ -128,3 +128,13 @@ def test_accept_feedback_without_a_comeback(line):
 @pytest.mark.parametrize("line", ["not bad bro", "кринж какой-то в лобби", "this is bad weather", "он перегнул палку"])
 def test_no_false_negative_feedback(line):
     assert social.text_signal(line) is None
+
+
+def test_scene_trial_respects_voice_vetoes():
+    scene = replace(STATE, voice_trial="scene-v1")
+    assert "предмет или обстоятельство" in voice.cue(scene, TEXT, [])
+    assert "предмет или обстоятельство" not in voice.cue(STATE, TEXT, [])
+    assert not voice.cue(scene, "помоги, упал fps 😈", [])
+    assert not voice.cue(scene, TEXT, ["Друг: без шуток"])
+    assert not voice.cue(replace(scene, voice_mode="shadow"), TEXT, [])
+    assert not voice.cue(replace(scene, tone="пауза"), TEXT, [])

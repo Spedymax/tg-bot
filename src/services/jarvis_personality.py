@@ -127,7 +127,7 @@ class State:
     humor: str = ""
     player_info: str = ""
     voice_mode: str = ""
-    compact_trial: bool = False
+    voice_trial: str = ""
     opinion: str = ""
     goal_info: str = ""
 
@@ -362,10 +362,15 @@ class PersonalityService:
                 from services import jarvis_voice
                 voice = jarvis_voice.mode(chat)
                 if voice != "off" and not state.humor and jarvis_voice.approved():
-                    from services import jarvis_trials
+                    from services import jarvis_trials, jarvis_ratings
                     membership = await sql(jarvis_trials.MEMBER, (chat, user))
                     if membership:
-                        state = replace(state, voice_mode=voice, compact_trial=membership[0][0] is True)
+                        preset = membership[0][0]
+                        if preset not in ("compact-v1", "scene-v1") or jarvis_voice.compact_enabled():
+                            preset = ""
+                        if preset == "scene-v1" and not jarvis_ratings.active(chat):
+                            preset = ""
+                        state = replace(state, voice_mode=voice, voice_trial=preset)
             except Exception:
                 log.warning("Humor feedback unavailable", exc_info=True)
         return state
