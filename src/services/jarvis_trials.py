@@ -8,11 +8,13 @@ SCHEMA = (
         status text NOT NULL DEFAULT 'pending' CHECK(status IN
             ('pending','active','rejected','reverted','expired','withdrawn')),
         decided timestamptz, owner_id bigint, ended timestamptz)""",
+    "ALTER TABLE jarvis_voice_trials ADD COLUMN IF NOT EXISTS prompt_version integer",
     """CREATE UNIQUE INDEX IF NOT EXISTS jarvis_one_trial ON jarvis_voice_trials(chat_id)
         WHERE status IN ('pending','active')""",
 )
 # Joining later never replaces the contribution of somebody who left.
-INTACT = """t.members=(SELECT count(*) FROM jarvis_style_members s
+LATEST_VERSION = "(SELECT id FROM prompt_versions ORDER BY created_at DESC LIMIT 1)"
+INTACT = f"""t.prompt_version IS NOT NULL AND t.prompt_version={LATEST_VERSION} AND t.members=(SELECT count(*) FROM jarvis_style_members s
     WHERE s.chat_id=t.chat_id AND s.since<=t.created)"""
 CURRENT = """coalesce(t.decided,t.created) > now()-interval '168 hours'"""
 MEMBER = f"""SELECT EXISTS(SELECT 1 FROM jarvis_voice_trials t
@@ -22,9 +24,9 @@ MEMBER = f"""SELECT EXISTS(SELECT 1 FROM jarvis_voice_trials t
 CLOSE = f"""UPDATE jarvis_voice_trials t SET ended=now(),
     status=CASE WHEN NOT ({INTACT}) THEN 'withdrawn' ELSE 'expired' END
     WHERE t.chat_id=%s AND t.status IN ('pending','active') AND NOT ({CURRENT} AND {INTACT})"""
-OFFER = """INSERT INTO jarvis_voice_trials(chat_id,evidence,members)
-    SELECT %s,%s,count(*) FROM jarvis_style_members WHERE chat_id=%s
-    HAVING count(*)>=2 AND NOT EXISTS (SELECT 1 FROM jarvis_voice_trials WHERE chat_id=%s
+OFFER = f"""INSERT INTO jarvis_voice_trials(chat_id,evidence,prompt_version,members)
+    SELECT %s,%s,%s,count(*) FROM jarvis_style_members WHERE chat_id=%s
+    HAVING count(*)>=2 AND %s={LATEST_VERSION} AND NOT EXISTS (SELECT 1 FROM jarvis_voice_trials WHERE chat_id=%s AND prompt_version={LATEST_VERSION}
         AND coalesce(ended,decided,created)>now()-interval '168 hours')
     ON CONFLICT DO NOTHING"""
 LATEST = """SELECT id,status,evidence,created,decided,ended FROM jarvis_voice_trials
@@ -43,15 +45,15 @@ def available(chat):
 
 async def refresh(sql, chat, review):
     await sql(CLOSE, (chat,))
-    if not available(chat):
+    if not available(chat) or review.prompt_version is None:
         return
     if not review.propose:
         await sql("""UPDATE jarvis_voice_trials SET status='withdrawn',ended=now()
                      WHERE chat_id=%s AND status='pending'""", (chat,))
         return
-    reason = (f"Медиана участников — {review.typical:g} слов. Длиннее семи слов — "
+    reason = (f"V{review.prompt_version} · Медиана участников — {review.typical:g} слов. Длиннее семи слов — "
               f"{review.long} из {review.changed} ответов. Участников — {review.authors}, дней — {review.days}.")
-    await sql(OFFER, (chat, reason, chat, chat))
+    await sql(OFFER, (chat, reason, review.prompt_version, chat, review.prompt_version, chat))
 
 
 async def decide(sql, chat, uid, data):
@@ -96,12 +98,12 @@ def card(row):
 # Only real, delivered persona replies with an explicit cue marker. Limit the
 # baseline to the same elapsed time as the trial. A missing marker is unknown.
 PERIODS = """WITH bounds AS (
-    SELECT chat_id,decided AS start_at,
+    SELECT chat_id,prompt_version,decided AS start_at,
            least(now(),ended,decided+interval '168 hours') AS end_at
     FROM jarvis_voice_trials WHERE chat_id=%s AND id=%s AND decided IS NOT NULL),
 marked AS (
     SELECT t.reply_message_id AS mid,t.data->>'voice_variant' AS variant
-    FROM bounds b JOIN llm_traces t ON t.chat_id=b.chat_id
+    FROM bounds b JOIN llm_traces t ON t.chat_id=b.chat_id AND t.prompt_version=b.prompt_version
     JOIN messages m ON m.chat_id=t.chat_id AND m.message_id=t.reply_message_id
     JOIN jarvis_style_samples s ON s.chat_id=m.chat_id AND s.message_id=m.reply_to_message_id
     WHERE t.kind='persona' AND m.user_id=0 AND m.name='Jarvis'

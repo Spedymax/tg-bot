@@ -100,7 +100,10 @@ async def test_quality_sql_and_retraction(local_db, monkeypatch):
         await sql(statement)
     await sql("""CREATE TABLE messages(id bigserial,user_id bigint,chat_id bigint,name text,
                message_id bigint,reply_to_message_id bigint,message_text text,timestamp timestamp)""")
-    await sql("""CREATE TABLE llm_traces(chat_id bigint,reply_message_id bigint,kind text,cost_usd float)""")
+    await sql("CREATE TABLE prompt_versions(id integer, created_at timestamptz)")
+    await sql("INSERT INTO prompt_versions VALUES(31,now()-interval '1 day')")
+    await sql("""CREATE TABLE llm_traces(chat_id bigint,reply_message_id bigint,kind text,cost_usd float,
+              prompt_version int DEFAULT 31)""")
     await sql("""INSERT INTO jarvis_style_members(chat_id,user_id,since)
                  SELECT -11,i,now()-interval '1 day' FROM generate_series(1,2) i""")
     await sql("""INSERT INTO messages(user_id,chat_id,name,message_id,reply_to_message_id,message_text,timestamp)
@@ -126,3 +129,9 @@ async def test_quality_sql_and_retraction(local_db, monkeypatch):
     assert "стоп 0" in report and "возможных продолжений 0" in report
     await sql("DELETE FROM jarvis_social_events")
     assert "без оценки 1" in await growth.overview(sql,-11)
+    await sql("INSERT INTO prompt_versions VALUES(32,now())")
+    review, stats, _ = await growth.evaluate(sql, -11)
+    assert review.prompt_version == 32 and not review.changed and not review.samples
+    assert "V32 · пока нет ответов" in stats and "V31 · ответов 1" in stats
+    await sql("INSERT INTO llm_traces VALUES (-11,2,'persona',0.001,32)")
+    assert "V31 · пока нет ответов" in await growth.overview(sql,-11)

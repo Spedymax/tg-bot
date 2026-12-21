@@ -9,8 +9,8 @@ from handlers.jarvis_sprint import JarvisSprint
 from services import jarvis_style as style, jarvis_trials as trial, jarvis_growth as growth
 
 CHAT = Settings.CHAT_IDS["main"]
-READY = growth.Review(50, 2, 3, 8, 6, 3)
-EMPTY = growth.Review(0, 0, 0, 0, 0, 0)
+READY = growth.Review(50, 2, 3, 8, 6, 3, prompt_version=32)
+EMPTY = growth.Review(0, 0, 0, 0, 0, 0, prompt_version=32)
 
 
 @pytest.fixture(autouse=True)
@@ -25,6 +25,8 @@ def config(monkeypatch):
 
 async def setup(db):
     sql = db.execute_query_strict
+    await sql("CREATE TABLE prompt_versions(id integer, created_at timestamptz DEFAULT now())")
+    await sql("INSERT INTO prompt_versions(id) VALUES(32)")
     for statement in style.SCHEMA + trial.SCHEMA:
         await sql(statement)
     for uid in (42,43):
@@ -110,7 +112,7 @@ async def test_marked_windows_only(local_db):
     await sql("""CREATE TABLE messages(id bigserial,user_id bigint,chat_id bigint,name text,
                message_id bigint,reply_to_message_id bigint)""")
     await sql("""CREATE TABLE llm_traces(chat_id bigint,reply_message_id bigint,kind text,
-              cost_usd float, created_at timestamptz, data jsonb)""")
+              cost_usd float, created_at timestamptz, data jsonb, prompt_version int DEFAULT 32)""")
     await trial.refresh(sql, CHAT, READY)
     row, = await sql(trial.LATEST, (CHAT,))
     assert await trial.decide(sql, CHAT, 42, trial.card(row)[1][0][1])
@@ -125,3 +127,23 @@ async def test_marked_windows_only(local_db):
     assert "До · ответов 1" in report and "Проба · ответов 1" in report
     await sql(style.LEAVE, (CHAT,42))
     assert "Пока нет" in await trial.comparison(sql, CHAT, row[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started", [True, False])
+async def test_new_identity_invalidates_trials(local_db, started):
+    from dataclasses import replace
+    sql = await setup(local_db)
+    await trial.refresh(sql, CHAT, READY)
+    old, = await sql(trial.LATEST, (CHAT,))
+    yes = trial.card(old)[1][0][1]
+    if started:
+        assert await trial.decide(sql, CHAT, 42, yes)
+    await sql("INSERT INTO prompt_versions(id) VALUES(33)")
+    assert not await trial.decide(sql, CHAT, 42, yes)
+    assert await sql(trial.MEMBER, (CHAT,42)) == [(False,)]
+    await trial.refresh(sql, CHAT, READY)
+    assert (await sql(trial.LATEST, (CHAT,)))[0][1] == "withdrawn"
+    await trial.refresh(sql, CHAT, replace(READY, prompt_version=33))
+    new, = await sql(trial.LATEST, (CHAT,))
+    assert new[0] != old[0] and new[1] == "pending" and "V33" in new[2]
