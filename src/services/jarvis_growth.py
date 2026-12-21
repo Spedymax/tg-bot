@@ -89,7 +89,7 @@ def replay(rows, allowed):
 
 # Aggregate traces before joining multiple feedback channels. Never count a
 # user who left, or feedback recorded before their current membership began.
-FEEDBACK = """WITH costs AS (
+FEEDBACK_BEFORE = """WITH costs AS (
     SELECT chat_id,reply_message_id AS mid,
            CASE WHEN count(cost_usd)=count(*) THEN sum(cost_usd) END AS cost
     FROM llm_traces WHERE chat_id=%s AND kind='persona' AND reply_message_id=ANY(%s)
@@ -100,13 +100,14 @@ FEEDBACK = """WITH costs AS (
     JOIN jarvis_style_members s ON s.chat_id=e.chat_id AND s.user_id=e.actor
     JOIN messages m ON m.id=e.source_row AND m.chat_id=e.chat_id AND m.message_id=e.target
     WHERE e.owner_id=0 AND m.user_id=0 AND m.name='Jarvis'
-      AND e.at_time>=s.since AND e.at_time<=now()
+      AND e.at_time>=s.since AND e.at_time<%s
       AND e.signal IN ('liked','laugh','cool','stop')
       AND NOT EXISTS (SELECT 1 FROM jarvis_social_prefs p
           WHERE p.chat_id=e.chat_id AND p.user_id=e.actor AND disabled)
 )
 SELECT c.mid,c.cost,f.actor,f.signal FROM costs c LEFT JOIN feedback f
 ON f.chat_id=c.chat_id AND f.target=c.mid"""
+FEEDBACK = FEEDBACK_BEFORE.replace("e.at_time<%s", "e.at_time<=now()")
 
 
 def quality(review, rows, window):
@@ -186,7 +187,6 @@ def version_report(versions, window, labels, feedback):
 
 
 async def evaluate(sql, chat):
-    from services import jarvis_ballot
     versions = await sql(VERSIONS)
     window = await sql(voice.WINDOW, (chat,))
     ids = [row[2] for row in window if row[0] == 0]
@@ -198,33 +198,25 @@ async def evaluate(sql, chat):
     current = [row for row in window if start and row[1] >= start
                and (row[0] > 0 or labels.get(row[2]) == version)]
     review = replace(await asyncio.to_thread(replay, current, voice.approved()), prompt_version=version)
-    ballots = await sql(jarvis_ballot.RESULTS, (chat, jarvis_ballot.EDITION, len(jarvis_ballot.SCENES)))
     summary = await asyncio.to_thread(quality, review, feedback, current)
     comparison = version_report(versions, window, labels, feedback)
-    return review, comparison + "\n\n" + summary, jarvis_ballot.report(ballots)
+    return review, comparison + "\n\n" + summary
 
 
 async def overview(sql, chat):
-    review, summary, ballot = await evaluate(sql, chat)
-    return "\n\n".join((review.report(), summary, ballot))
+    review, summary = await evaluate(sql, chat)
+    return "\n\n".join((review.report(), summary))
 
 
 async def dashboard(sql, chat):
-    from services import jarvis_trials, jarvis_ratings
-    review, summary, ballot = await evaluate(sql, chat)
-    marks = []
-    if review.prompt_version and jarvis_ratings.active(chat):
-        marks = await sql(jarvis_ratings.READ, (chat,))
-    await jarvis_trials.refresh(sql, chat, review, rated=bool(marks))
+    from services import jarvis_trials
+    review, summary = await evaluate(sql, chat)
+    await sql(jarvis_trials.CLOSE, (chat,))
     latest = await sql(jarvis_trials.LATEST, (chat,))
     buttons = []
-    parts = [review.report(), summary, ballot]
-    if review.prompt_version and jarvis_ratings.active(chat):
-        parts.append(jarvis_ratings.summary(marks, review.prompt_version))
+    parts = [review.report(), summary]
     if latest:
         text, actions = jarvis_trials.card(latest[0])
-        if latest[0][1] == "pending" and latest[0][6] == "scene-v1":
-            parts[0] = "🧪 Приоритет у прямых оценок друзей. Одновременно проводится только одна проба."
         if latest[0][1] == "active":
             parts[0] = "🧪 V40 · сравнение во время пробы. Статистика версии включает период до запуска."
         parts.append(text)

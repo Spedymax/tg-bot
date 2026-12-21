@@ -1,3 +1,5 @@
+> Архив от 21 декабря 2026 года. Ежедневный анализ отключён. Актуальная схема описана в [разделе 6.7](../jarvis-runbook.md).
+
 # Self-Improve Loop — Jarvis bot quality tuner
 
 **Brain:** Claude Code (this playbook is the `-p` prompt run headlessly).

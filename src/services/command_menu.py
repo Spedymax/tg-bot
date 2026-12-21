@@ -153,12 +153,10 @@ def menu(archive, chat=None, *, private=False, admin=False, prompt_admin=False):
     if enabled("LIFE") and (private or chat == Settings.CHAT_IDS["main"]):
         items["mission"] = "Секретное задание · join или skip" if private else "Секретки для троих · вечером итоги и голоса"
     if social.group() and (private or chat == social.group()):
-        from services import jarvis_style, jarvis_ratings
+        from services import jarvis_style
         items["jarvis_me"] = "Настройки общения с Джарвисом · on, off, reset"
         if jarvis_style.active(social.group()):
-            if not private and jarvis_ratings.active(chat):
-                items["rate"] = "Оценить ответ Джарвиса · ответом на сообщение"
-            items["jarvis_me"] += " · style — словарь · style test — голосование в личке"
+            items["jarvis_me"] += " · style — словарь"
     if chat is not None and chat == social.group() and enabled("LIFE"):
         items.update(LIFE)
         if social.opinions_active(chat):
@@ -189,7 +187,7 @@ def menu(archive, chat=None, *, private=False, admin=False, prompt_admin=False):
         if social.active(social.group()):
             items["jarvis_state"] = "Настроение и отношения Джарвиса"
         if enabled("HUMOR") and social.active(social.group()):
-            items["humor"] = "Юмор · growth — сравнение · review — разбор владельца"
+            items["humor"] = "Юмор · growth — развитие и недельные предложения"
     items.update(PUBLIC)
     items.update(GAMES)
     items.update({"court_test": "Пробное заседание"} if private else {"court": "Открыть заседание суда"})

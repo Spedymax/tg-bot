@@ -8,7 +8,7 @@ import os
 import re
 
 from config.settings import Settings
-from services import jarvis_humor, jarvis_life, jarvis_style, jarvis_callbacks
+from services import jarvis_humor, jarvis_life, jarvis_style
 from services.ai_budget import enabled
 from services.social_decision import SocialDecisionService
 
@@ -127,7 +127,7 @@ class State:
     humor: str = ""
     player_info: str = ""
     voice_mode: str = ""
-    voice_trial: str = ""
+    compact_trial: bool = False
     opinion: str = ""
     goal_info: str = ""
 
@@ -318,20 +318,6 @@ class PersonalityService:
 
         sql = self.db.execute_query_strict
         await sql(jarvis_style.PRUNE)
-        if jarvis_style.active(group()):
-            rows = await sql(jarvis_style.READ, (group(),))
-            count, _, _, candidates = await asyncio.to_thread(jarvis_style.analyze, rows)
-            chains = await asyncio.to_thread(jarvis_callbacks.find, rows)
-            log.info("Style shadow: %d samples, %d candidates, %d chains, %d across days",
-                     count, len(candidates), len(chains), sum(c.days > 1 for c in chains))
-
-            from services import jarvis_voice, jarvis_growth
-            if jarvis_voice.mode(group()) != "off":
-                try:
-                    report, _ = await jarvis_growth.dashboard(sql, group())
-                    log.info("Jarvis V40: %s", report.replace("\n", " "))
-                except Exception:
-                    log.warning("Growth replay unavailable", exc_info=True)
 
     async def record(self, chat, user, target, channel, signal, when):
         if not active(chat) or not user or user <= 0 or not signal:
@@ -362,15 +348,10 @@ class PersonalityService:
                 from services import jarvis_voice
                 voice = jarvis_voice.mode(chat)
                 if voice != "off" and not state.humor and jarvis_voice.approved():
-                    from services import jarvis_trials, jarvis_ratings
+                    from services import jarvis_trials
                     membership = await sql(jarvis_trials.MEMBER, (chat, user))
                     if membership:
-                        preset = membership[0][0]
-                        if preset not in ("compact-v1", "scene-v1") or jarvis_voice.compact_enabled():
-                            preset = ""
-                        if preset == "scene-v1" and not jarvis_ratings.active(chat):
-                            preset = ""
-                        state = replace(state, voice_mode=voice, voice_trial=preset)
+                        state = replace(state, voice_mode=voice, compact_trial=membership[0][0] is True)
             except Exception:
                 log.warning("Humor feedback unavailable", exc_info=True)
         return state

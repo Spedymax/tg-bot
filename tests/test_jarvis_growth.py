@@ -66,33 +66,6 @@ async def test_growth_private_admin(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_ballot_resume_duplicate_and_exit(local_db):
-    from services import jarvis_style as style, jarvis_ballot as ballot
-    from handlers.personality_handlers import PersonalityHandlers
-    sql = local_db.execute_query_strict
-    for statement in style.SCHEMA:
-        await sql(statement)
-    assert not await ballot.open_card(sql, -11, 42)
-    await sql("INSERT INTO jarvis_style_members(chat_id,user_id) VALUES(-11,42),(-11,43)")
-    row, = await ballot.open_card(sql, -11, 42)
-    assert row[1].count("1") == row[1].count("2") == 3
-    assert await ballot.open_card(sql, -11, 42) == [row]
-    for i in range(6):
-        card = PersonalityHandlers.ballot(row)
-        key = card["reply_markup"].inline_keyboard[0][0].callback_data
-        assert len(key) <= 64
-        assert not await ballot.cast(sql, -11, 43, key)
-        row, = await ballot.cast(sql, -11, 42, key)
-        assert not await ballot.cast(sql, -11, 42, key)
-    assert ballot.card(row)[1] is None
-    finished = await sql(ballot.RESULTS, (-11, ballot.EDITION, 6))
-    assert "хотя бы две" in ballot.report(finished)
-    assert "Короткий — 3" in ballot.report(finished + [("111222", "000000")])
-    await sql(style.LEAVE, (-11,42))
-    assert not await sql(ballot.RESULTS, (-11, ballot.EDITION, 6))
-
-
-@pytest.mark.asyncio
 async def test_quality_sql_and_retraction(local_db, monkeypatch):
     from services import jarvis_style as style, jarvis_personality as social
     sql = local_db.execute_query_strict
@@ -130,7 +103,7 @@ async def test_quality_sql_and_retraction(local_db, monkeypatch):
     await sql("DELETE FROM jarvis_social_events")
     assert "без оценки 1" in await growth.overview(sql,-11)
     await sql("INSERT INTO prompt_versions VALUES(32,now())")
-    review, stats, _ = await growth.evaluate(sql, -11)
+    review, stats = await growth.evaluate(sql, -11)
     assert review.prompt_version == 32 and not review.changed and not review.samples
     assert "V32 · пока нет ответов" in stats and "V31 · ответов 1" in stats
     await sql("INSERT INTO llm_traces VALUES (-11,2,'persona',0.001,32)")

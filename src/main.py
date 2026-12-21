@@ -222,6 +222,8 @@ async def _main():
     # ── Proactive MoltBot scheduler ───────────────────────────────────────────
     moltbot_h.start_proactive_scheduler(Settings.CHAT_IDS['main'])
     moltbot_h.start_weekly_analytics_scheduler(Settings.CHAT_IDS['main'])
+    from services import jarvis_weekly
+    await jarvis_weekly.install(moltbot_h._analytics_scheduler, db_manager, bot, moltbot_h._openrouter_post)
     weekly_highlight_h.start_scheduler(Settings.CHAT_IDS['main'])
     daily_prophecy_h.start_scheduler(Settings.CHAT_IDS['main'])
     if enabled("LIFE"):

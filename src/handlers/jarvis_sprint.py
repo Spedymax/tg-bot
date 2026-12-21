@@ -9,7 +9,7 @@ from time import monotonic
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from services import jarvis_ratings, quote_games, jarvis_humor, jarvis_personality, jarvis_timing, jarvis_style, jarvis_voice
+from services import quote_games, jarvis_humor, jarvis_personality, jarvis_timing, jarvis_style, jarvis_voice
 from aiogram.filters import Command, StateFilter
 from aiogram.methods import SendPoll
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
@@ -122,8 +122,6 @@ class JarvisSprint:
         self.budget = AIBudgetService(db)
         self.router = Router()
         self.router.callback_query.register(self.trial, F.data.startswith("jtrial:"))
-        self.router.message.register(self.rating_card, Command("rate"))
-        self.router.callback_query.register(self.rating_vote, F.data.startswith("jrate:"))
         self.router.message.register(self.promises, Command("promises"))
         self.router.message.register(self.tools, Command("tools"))
         self.router.message.register(self.admin, Command("humor", "budget", "features", "jarvis_debug"))
@@ -158,32 +156,6 @@ class JarvisSprint:
             if enabled("LORE"):
                 await self.sql(quote_games.TITLE)
                 await self.sql(quote_games.DEFINITION)
-
-    async def rating_card(self, m):
-        if (m.chat.type != "supergroup" or not m.from_user or m.from_user.is_bot or m.sender_chat
-                or m.forward_origin or m.via_bot or not jarvis_ratings.active(m.chat.id)):
-            return
-        if emoji_only(m.chat.id):
-            return await m.answer("🤐")
-        source = m.reply_to_message
-        if not source or source.chat.id != m.chat.id:
-            return await m.answer("Ответь /rate на сообщение Джарвиса.")
-        mid = source.message_id
-        if not await self.sql(jarvis_ratings.ONE, (m.chat.id, m.from_user.id, mid)):
-            return await m.answer("Оценка доступна участникам стиля для ответов на учтённые реплики за 30 дней.")
-        buttons = [InlineKeyboardButton(text=label, callback_data=f"jrate:{mid}:{key}")
-                   for key, label in (*jarvis_ratings.LABELS.items(), ("clear", "↩ Снять оценку"))]
-        markup = InlineKeyboardMarkup(inline_keyboard=[buttons[i:i+2] for i in range(0, len(buttons), 2)])
-        await m.answer("Как ответил Джарвис? У каждого один голос, можно поменять. "
-                       "Владелец увидит причины без имён.",
-                       reply_parameters=ReplyParameters(message_id=mid), reply_markup=markup, protect_content=True)
-
-    async def rating_vote(self, call):
-        if (not call.message or call.message.chat.type != "supergroup" or call.from_user.is_bot
-                or not jarvis_ratings.active(call.message.chat.id)):
-            return await call.answer("Оценки недоступны.")
-        text = await jarvis_ratings.rate(self.sql, call.message.chat.id, call.from_user.id, call.data)
-        await call.answer(text)
 
     async def promises(self, m):
         from services import jarvis_promises
@@ -239,19 +211,7 @@ class JarvisSprint:
             chat = jarvis_personality.group()
             if not enabled("HUMOR") or not jarvis_personality.active(chat):
                 return await m.answer("Анализ юмора выключен.")
-            args = m.text.split()[1:]
-            if args[:1] == ["review"]:
-                if m.from_user.id != Settings.MAX_ID or m.chat.id != Settings.MAX_ID:
-                    return await m.answer("Разбор доступен только владельцу.")
-                if not jarvis_ratings.active(chat):
-                    return await m.answer("Оценки отключены.")
-                raw = args[1] if len(args) == 2 else "1"
-                if len(args) > 2 or not (raw.isascii() and raw.isdigit() and len(raw)<=5 and int(raw)>0):
-                    return await m.answer("Пример — /humor review 2.")
-                rows = await self.sql(jarvis_ratings.READ, (chat,))
-                return await m.answer(jarvis_ratings.report(rows, chat, int(raw)), parse_mode="HTML",
-                                      protect_content=True, disable_web_page_preview=True)
-            if args == ["growth"]:
+            if m.text.split()[1:] == ["growth"]:
                 if jarvis_voice.mode(chat) == "off":
                     return await m.answer("Для сравнения нужен активный режим стиля и голоса.")
                 from services import jarvis_growth

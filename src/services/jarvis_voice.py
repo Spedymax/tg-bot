@@ -108,10 +108,7 @@ def cue(state, text, history, *, blocked=False, bot_names=("Jarvis", "Джарв
         return ""
     if state.voice_mode != "inject":
         return ""
-    if state.voice_trial == "scene-v1" and not compact_enabled():
-        return ("Если уместно, " + MOVES[move] + " Выбери предмет или обстоятельство из этой сцены. "
-                "Представь, чего оно само хочет. Одна реплика без оценок друзей, старых промахов и объяснений.")
-    return wording(move, bool(recent and PICKUP.search(text)), state.voice_trial == "compact-v1" or compact_enabled())
+    return wording(move, bool(recent and PICKUP.search(text)), state.compact_trial or compact_enabled())
 
 
 def compact_enabled():
