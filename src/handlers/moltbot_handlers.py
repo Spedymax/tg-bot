@@ -887,7 +887,7 @@ class MoltbotHandlers:
                     "model": Settings.OPENROUTER_MODEL,
                     "models": Settings.OPENROUTER_MODELS,
                     "messages": messages,
-                    "max_tokens": 500,
+                    "max_tokens": Settings.OPENROUTER_MAX_TOKENS,
                     "temperature": 0.8,
                     "reasoning": {"effort": self._current_reasoning_effort()},
                 },
@@ -1896,23 +1896,23 @@ class MoltbotHandlers:
                     "model": Settings.OPENROUTER_MODEL,
                     "models": Settings.OPENROUTER_MODELS,
                     "messages": messages,
-                    "max_tokens": 3000,
+                    "max_tokens": Settings.OPENROUTER_MAX_TOKENS,
                     "temperature": 0.8,
                     "reasoning": {"effort": effort},
                     **self._provider_ids(chat_id),
                 },
                 timeout=120,
             ))
-            if _CJK.search(text) and Settings.OPENROUTER_FALLBACK_MODELS:
-                # Qwen now and then slips a Chinese character into a Russian reply; the fallback doesn't
+            if (not text.strip() or _CJK.search(text)) and Settings.OPENROUTER_FALLBACK_MODELS:
+                # Qwen now and then returns nothing or slips in a Chinese character; the fallback doesn't
                 fallback = Settings.OPENROUTER_FALLBACK_MODELS[0]
-                logger.info(f"MoltBot: CJK in reply, regenerating on {fallback}")
+                logger.info(f"MoltBot: empty reply or CJK, regenerating on {fallback}")
                 text = await self._traced_attempt("openrouter", fallback, lambda: self._complete_with_tools(
                     self._openrouter_post,
                     {
                         "model": fallback,
                         "messages": messages,
-                        "max_tokens": 3000,
+                        "max_tokens": Settings.OPENROUTER_MAX_TOKENS,
                         "temperature": 0.8,
                         "reasoning": {"effort": effort},
                         **self._provider_ids(chat_id),

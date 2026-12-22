@@ -86,8 +86,10 @@ class Settings:
     # OpenRouter (primary persona-chat model — Grok, less prone to deflecting on
     # edgy topics than Qwen/Together; Together.ai above is the fallback on failure)
     OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY')
-    # 2026-12-07 bake-off: Qwen4-Max beat Grok; DeepSeek V4 Pro is the fallback
-    OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'qwen/qwen4-max')
+    # Qwen3.7-Max won the owner's blind pick over Qwen4-Max; DeepSeek V4 Pro is the fallback
+    OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'qwen/qwen3.7-max')
+    # Thinking counts against this limit, and Qwen3.7-Max spends ~1600 tokens on it even at minimal effort
+    OPENROUTER_MAX_TOKENS = 8000
     OPENROUTER_FALLBACK_MODELS = [m.strip() for m in os.getenv(
         'OPENROUTER_FALLBACK_MODELS', 'deepseek/deepseek-v4-pro-0813').split(',') if m.strip()]
     # OpenRouter moves to the next model when one errors, is rate-limited or refuses

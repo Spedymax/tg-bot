@@ -103,14 +103,14 @@ def suggestions(raw, scenes, chat):
 
 
 async def analyze(post, chat, scenes):
-    payload = {"model": Settings.OPENROUTER_MODEL, "temperature": 0.1, "max_tokens": 700,
+    payload = {"model": Settings.OPENROUTER_MODEL, "temperature": 0.1, "max_tokens": Settings.OPENROUTER_MAX_TOKENS,
                "reasoning": {"effort": "minimal"}, "response_format": {"type": "json_object"},
                "messages": [{"role": "system", "content": INSTRUCTION},
                             {"role": "user", "content": json.dumps(
                                 [dict(scene, id=i) for i, (_, scene) in enumerate(scenes, 1)],
                                 ensure_ascii=False)}]}
     data = await llm_trace.call("weekly_review", "openrouter", payload["model"],
-                                lambda: post(payload, timeout=60), chat_id=chat)
+                                lambda: post(payload, timeout=120), chat_id=chat)
     return suggestions(data["choices"][0]["message"]["content"], scenes, chat)
 
 

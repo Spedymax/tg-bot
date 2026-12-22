@@ -47,5 +47,23 @@ def test_chinese_character_regenerates_on_fallback():
     assert [p["model"] for p in payloads] == ["qwen/qwen4-max", "deepseek/x"]
 
 
+def test_empty_reply_regenerates_on_fallback():
+    reply, payloads = _run(["", "Здарова"])
+    assert reply == "Здарова"
+    assert [p["model"] for p in payloads] == ["qwen/qwen4-max", "deepseek/x"]
+
+
+def test_proactive_reply_leaves_room_for_thinking():
+    with patch.object(_m.MoltbotHandlers, "__init__", lambda self, *a, **kw: None):
+        h = _m.MoltbotHandlers()
+    h._reasoning_effort = _m.REASONING_DEFAULT
+    h._reasoning_last_activity = None
+    h._build_persona_messages = AsyncMock(return_value=[])
+    h._complete_with_tools = AsyncMock(return_value="че")
+    with patch.object(_m.Settings, "OPENROUTER_API_KEY", "k"):
+        assert asyncio.run(h._call_openrouter_simple("x")) == "че"
+    assert h._complete_with_tools.call_args.args[1]["max_tokens"] >= 8000
+
+
 def test_stray_bold_marker_stripped():
     assert _m.MoltbotHandlers._clean_persona_reply("**\n\nВстречаются хохол и москаль") == "Встречаются хохол и москаль"

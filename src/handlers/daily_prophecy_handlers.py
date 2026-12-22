@@ -391,7 +391,7 @@ class DailyProphecyHandlers:
                 client, "https://openrouter.ai/api/v1/chat/completions",
                 headers={"Authorization": f"Bearer {Settings.OPENROUTER_API_KEY}"},
                 json={"model": Settings.OPENROUTER_MODEL, "messages": messages,
-                      "max_tokens": 1500, "temperature": 0.9},
+                      "max_tokens": Settings.OPENROUTER_MAX_TOKENS, "temperature": 0.9},
                 timeout=120,
             )
         r.raise_for_status()
