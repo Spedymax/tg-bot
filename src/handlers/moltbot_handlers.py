@@ -24,7 +24,7 @@ from services.ai_budget import AIBudgetService, BudgetBlocked, enabled, check_ro
 from services.social_decision import SocialDecisionService
 from handlers.jarvis_sprint import JarvisSprint
 from services.circuit_breaker import ollama_breaker, together_breaker, openrouter_breaker
-from services.context_builder import ContextBuilder, ContextSnapshot, PERSONA_POST_PROMPT, ThreadLine, anchored_window, format_clock
+from services.context_builder import ContextBuilder, ContextSnapshot, PERSONA_POST_PROMPT, ThreadLine, anchored_window, format_clock, with_cache_marks
 from services import llm_trace
 from services.persona_tools import WEB_SEARCH_TOOL
 from services.media_understanding import MediaUnderstanding
@@ -1841,6 +1841,8 @@ class MoltbotHandlers:
             # xAI keeps prompt cache per server; this header pins a conversation to one server.
             # Probe 2026-09-25 (25 s between turns): with it 3/3 follow-up turns hit ~99% cache, without 2/3.
             headers["x-grok-conv-id"] = str(payload["session_id"])
+        if str(payload.get("model", "")).startswith("anthropic/"):
+            payload = {**payload, "messages": with_cache_marks(payload["messages"])}
         delays = [0, 1.5, 3.0]
         last_exc: Exception | None = None
         async with httpx.AsyncClient() as client:

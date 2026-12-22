@@ -234,3 +234,19 @@ class ContextBuilder:
             f"[{labels.get(message['role'], message['role'].upper())}]\n{message['content']}"
             for message in snapshot.messages
         )
+
+
+def with_cache_marks(messages: list[dict]) -> list[dict]:
+    """Copy of the prompt with Claude cache breakpoints on its stable part (Claude caches nothing without them).
+
+    One goes on the leading system message, one on the last history message that can't change any more."""
+    if not messages or messages[0].get("role") != "system":
+        return messages
+    tail = next((i for i, m in enumerate(messages[1:], 1) if m.get("role") == "system"), 0)
+    # The newest history message can still grow: consecutive lines of one role are merged into it
+    marked = {0, max(tail - 2, 0)}
+    return [
+        {**m, "content": [{"type": "text", "text": m["content"], "cache_control": {"type": "ephemeral"}}]}
+        if i in marked and isinstance(m.get("content"), str) and m["content"] else m
+        for i, m in enumerate(messages)
+    ]

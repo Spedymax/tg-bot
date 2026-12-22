@@ -67,3 +67,20 @@ def test_proactive_reply_leaves_room_for_thinking():
 
 def test_stray_bold_marker_stripped():
     assert _m.MoltbotHandlers._clean_persona_reply("**\n\nВстречаются хохол и москаль") == "Встречаются хохол и москаль"
+
+
+def test_only_claude_requests_get_cache_marks():
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"choices": []}
+
+    h = _m.MoltbotHandlers.__new__(_m.MoltbotHandlers)
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+    for model, marked in (("anthropic/claude-opus-5.6", True), ("deepseek/x", False)):
+        with patch.object(_m.key_guard, "post", AsyncMock(return_value=Response())) as post:
+            asyncio.run(h._openrouter_post({"model": model, "messages": messages}, 5))
+        assert isinstance(post.call_args.kwargs["json"]["messages"][0]["content"], list) is marked
+    assert messages[0]["content"] == "s"

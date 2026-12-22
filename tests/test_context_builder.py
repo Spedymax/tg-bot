@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 
-from services.context_builder import ContextBuilder
+from services.context_builder import ContextBuilder, with_cache_marks
 
 
 def _snapshot():
@@ -93,3 +93,32 @@ def test_anchored_window_appends_then_trims_a_third():
     window3, anchor3 = anchored_window(rows + [(11, 'line11' + 'x' * 10)], anchor2, limit=10, char_budget=160)
     assert anchor3 > 1 and len(window3) <= 6                          # overflow → re-anchor at ~65%
     assert window3[-1].startswith('line11')
+
+
+def _marked(messages):
+    return [i for i, m in enumerate(messages) if isinstance(m['content'], list)]
+
+
+def _long_prompt(lines, clock):
+    history = [f'{"Jarvis" if i % 2 else "Макс"}: реплика {i}' for i in range(lines)]
+    return ContextBuilder({'Jarvis'}).build(
+        identity='IDENTITY', hard_rules='RULES', chat_context='', summary='', lore='LORE', history=history,
+        sender_name='Макс', user_text='вопрос', post_prompt='POST', clock=clock).as_messages()
+
+
+def test_cache_marks_cover_only_the_stable_prefix():
+    messages = _long_prompt(6, '14:00')
+    marked = with_cache_marks(messages)
+    assert _marked(marked) == [0, 5]
+    assert marked[5]['content'][0]['cache_control'] == {'type': 'ephemeral'}
+    assert all(isinstance(m['content'], str) for m in messages)
+    grown = _long_prompt(8, '14:05')
+    assert grown[:6] == messages[:6]
+
+
+def test_cache_marks_without_history_or_system():
+    assert _marked(with_cache_marks(_long_prompt(0, '14:00'))) == [0]
+    assert _marked(with_cache_marks(_long_prompt(1, '14:00'))) == [0]
+    plain = [{'role': 'user', 'content': 'привет'}]
+    assert with_cache_marks(plain) == plain
+    assert with_cache_marks([]) == []
