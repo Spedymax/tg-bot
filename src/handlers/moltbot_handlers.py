@@ -28,6 +28,7 @@ from services.context_builder import ContextBuilder, ContextSnapshot, PERSONA_PO
 from services import llm_trace
 from services.persona_tools import WEB_SEARCH_TOOL
 from services.media_understanding import MediaUnderstanding
+from services import media_library
 from services.link_reader import links_block, extract_urls
 from services import memory_v2, jarvis_personality as social, jarvis_style, jarvis_timing, jarvis_voice
 from services import jarvis_grounding, jarvis_life
@@ -251,6 +252,7 @@ REACT_REPLY_HINT = (
 SILENCE_HINT = "(На стикер или гифку можно и вовсе промолчать: ответь ровно «[молчу]».)"
 _SILENT_MARKER = re.compile(r"^\s*\[\s*молчу\s*\]\s*[.!…]?\s*$", re.I)
 _REACT_OPTION: contextvars.ContextVar[bool | str] = contextvars.ContextVar("jarvis_react_option", default=False)
+_MEDIA_MENU: contextvars.ContextVar[str] = contextvars.ContextVar("jarvis_media_menu", default="")
 _MEDIA_ATTRS = ("photo", "animation", "sticker", "voice", "audio", "video_note", "video")
 MEDIA_DESCRIBE_TIMEOUT = 40  # s; the Gemini client otherwise retries a 503 for up to 10 min
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
@@ -294,6 +296,7 @@ class MoltbotHandlers:
         asyncio.ensure_future(self._ensure_danetki_table())
         asyncio.ensure_future(llm_trace.ensure_table(self.db))
         asyncio.ensure_future(self._get_media().ensure_table())
+        asyncio.ensure_future(self._get_library().ensure_table())
         if MEMORY_V2_MODE != "off":
             asyncio.ensure_future(self._memory_schema())
         asyncio.ensure_future(self._reminder_loop())
@@ -513,6 +516,22 @@ class MoltbotHandlers:
             self._media = media
         return media
 
+    def _get_library(self) -> media_library.MediaLibrary:
+        library = getattr(self, "_library", None)
+        if library is None:
+            library = self._library = media_library.MediaLibrary(self.db)
+        return library
+
+    async def _media_menu(self, chat_id: int | None, user_text: str, own_text: str) -> str:
+        """Stickers and GIFs the persona may answer with this time, or "" (off, cooldown, serious talk)."""
+        if chat_id is None or not media_library.enabled() or jarvis_timing.hold_reason([user_text]) == "sensitive":
+            return ""
+        try:
+            return await self._get_library().menu(chat_id, own_text)
+        except Exception as e:
+            logger.warning(f"MoltBot: media menu unavailable: {e}")
+            return ""
+
     async def _augment_with_links(self, message, user_text: str) -> str:
         """Append what shared links actually contain (current message + the one replied to)."""
         sources = [(message.text or message.caption, message.entities or message.caption_entities)]
@@ -619,6 +638,8 @@ class MoltbotHandlers:
             desc = None
         if not desc:
             desc = "[Видео]" if getattr(message, "video", None) else "[Медиа: содержание неизвестно]"
+        elif ": " in desc and "неизвестно" not in desc and "недоступно" not in desc:
+            await self._get_library().remember(message, desc[1:-1].split(": ", 1)[-1])
         caption = message.caption or ""
         await self._store_user_message(message, text_override=f"{desc} {caption}".strip())
 
@@ -1397,6 +1418,47 @@ class MoltbotHandlers:
                 sent = await message.reply(chunk)
         return sent
 
+    async def _send_persona_reply(self, message, reply: str):
+        """Send Jarvis's text and/or the sticker or GIF he picked, and store both. Returns the main message."""
+        text, item_id = media_library.split_marker(reply)
+        sent = None
+        emoji = self._reaction_from_reply(text)
+        if emoji or _SILENT_MARKER.match(text):  # combined with a media marker
+            text = ""
+        if text:
+            sent = await self._send_long_reply(message, text)
+            await self._store_bot_reply(text, message.chat.id, sent.message_id, reply_to=message.message_id)
+        if item_id is not None:
+            media = await self._send_library_media(message, item_id)
+            sent = sent or media
+        if sent is None:  # only a marker, and nothing could be sent for it
+            await self._send_reaction_reply(message, emoji or "🤝")
+        await llm_trace.link_reply(self.db, llm_trace.last_finished(), getattr(sent, "message_id", None))
+        return sent
+
+    async def _send_library_media(self, message, item_id: int):
+        library = self._get_library()
+        try:
+            item = await library.get(message.chat.id, item_id) if media_library.on_menu(_MEDIA_MENU.get(), item_id) else None
+            if item is None:
+                logger.warning(f"MoltBot: persona picked media {item_id} that was not offered")
+                return None
+            kind, file_id, desc = item
+            sent = await (message.reply_sticker(file_id) if kind == "sticker" else message.reply_animation(file_id))
+        except Exception as e:
+            logger.warning(f"MoltBot: sending media {item_id} failed: {e}")
+            return None
+        await library.mark_sent(item_id)
+        # The outgoing logger may have stored a bare «[GIF]» for this message already.
+        await self.db.execute_query(
+            "INSERT INTO messages (chat_id, user_id, message_text, timestamp, name, message_id, reply_to_message_id) "
+            "VALUES (%s, 0, %s, CURRENT_TIMESTAMP, 'Jarvis', %s, %s) "
+            "ON CONFLICT (chat_id, message_id) WHERE message_id IS NOT NULL "
+            "DO UPDATE SET message_text = EXCLUDED.message_text",
+            (message.chat.id, media_library.label(kind, item_id, desc), sent.message_id, message.message_id))
+        logger.info(f"MoltBot: answered with {kind} {item_id}")
+        return sent
+
     _IDENTITY_PATH = os.path.join(_BASE_DIR, 'docs', 'openclaw-identity-lolita.md')
 
     _HARD_RULES = ""
@@ -1743,7 +1805,8 @@ class MoltbotHandlers:
             user_text=user_text,
             post_prompt="\n".join(p_ for p_ in (self._POST_PROMPT_BASE, game, repetition, hint, voice,
                                                  REACT_REPLY_HINT if _REACT_OPTION.get() else "",
-                                                 SILENCE_HINT if _REACT_OPTION.get() == "media" else "") if p_),
+                                                 SILENCE_HINT if _REACT_OPTION.get() == "media" else "",
+                                                 _MEDIA_MENU.get()) if p_),
             clock=self._clock_text(),
             overlay="\n\n".join(p_ for p_ in (self._persona_overlay(), vow) if p_),
             retrieved_memory=memory_block if MEMORY_V2_MODE == "inject" else "",
@@ -2232,7 +2295,8 @@ class MoltbotHandlers:
     async def _ask_moltbot_routed(self, sender_name: str, user_text: str,
                                   chat_context: str,
                                   history: list[str] | None = None,
-                                  chat_id: int | None = None, *, actor_id: int | None = None) -> str:
+                                  chat_id: int | None = None, *, actor_id: int | None = None,
+                                  own_text: str = "") -> str:
         """Traced persona reply: one llm_traces row per call, whatever route answers."""
         if llm_trace.current() is not None:  # nested call (e.g. re-ask after search)
             return await self._ask_moltbot_routed_untraced(
@@ -2241,6 +2305,8 @@ class MoltbotHandlers:
         trace, token = llm_trace.begin("persona", chat_id)
         reply = None
         social_token = None
+        # Stays set after the call: the sender checks the pick against it. Every routed call overwrites it.
+        _MEDIA_MENU.set(await self._media_menu(chat_id, user_text, own_text))
         try:
             if actor_id and social.active(chat_id) and social.mode() == "inject":
                 try:
@@ -2946,6 +3012,7 @@ class MoltbotHandlers:
                     reply = await self._ask_moltbot_routed(
                         sender_name, user_text, chat_context, history, message.chat.id,
                         actor_id=message.from_user.id if not message.sender_chat else None,
+                        own_text=message.text or message.caption or "",
                     )
                 emoji = self._reaction_from_reply(reply)  # never leak the marker as text
                 if emoji:
@@ -2953,11 +3020,7 @@ class MoltbotHandlers:
                 elif _SILENT_MARKER.match(reply or ""):
                     logger.info(f"MoltBot: chose silence for msg {message.message_id}")
                 elif reply and reply.strip():
-                    sent = await self._send_long_reply(message, reply)
-                    await llm_trace.link_reply(self.db, llm_trace.last_finished(), getattr(sent, "message_id", None))
-                    await self._store_bot_reply(
-                        reply, message.chat.id, sent.message_id, reply_to=message.message_id
-                    )
+                    await self._send_persona_reply(message, reply)
                 else:
                     await message.reply("🤐 AI отказался отвечать на это сообщение")
             except BudgetBlocked:
@@ -3594,6 +3657,7 @@ class MoltbotHandlers:
                     reply = await self._ask_moltbot_routed(
                         sender_name, user_text, chat_context, history, message.chat.id,
                         actor_id=message.from_user.id if not message.sender_chat else None,
+                        own_text=message.text or message.caption or "",
                     )
                 emoji = self._reaction_from_reply(reply)
                 if emoji:
@@ -3601,11 +3665,7 @@ class MoltbotHandlers:
                 elif _SILENT_MARKER.match(reply or "") or (_REACT_OPTION.get() == "media" and not (reply or "").strip()):
                     logger.info(f"MoltBot: chose silence for msg {message.message_id}")
                 elif reply and reply.strip():
-                    sent = await self._send_long_reply(message, reply)
-                    await llm_trace.link_reply(self.db, llm_trace.last_finished(), getattr(sent, "message_id", None))
-                    await self._store_bot_reply(
-                        reply, message.chat.id, sent.message_id, reply_to=message.message_id
-                    )
+                    await self._send_persona_reply(message, reply)
                 else:
                     await message.reply("🤐 AI отказался отвечать на это сообщение")
             except BudgetBlocked:
@@ -3697,14 +3757,12 @@ class MoltbotHandlers:
                     reply = await self._ask_moltbot_routed(
                         sender_name, combined_text, chat_context, history, message.chat.id,
                         actor_id=message.from_user.id if not message.sender_chat else None,
+                        own_text=message.text or message.caption or "",
                     )
                 if reply and reply.strip():
-                    sent = await self._send_long_reply(message, reply)
-                    await llm_trace.link_reply(self.db, llm_trace.last_finished(), getattr(sent, "message_id", None))
-                    await self._store_bot_reply(
-                        reply, message.chat.id, sent.message_id, reply_to=message.message_id
-                    )
-                    self._photo_context[sent.message_id] = message.photo[-1].file_id
+                    sent = await self._send_persona_reply(message, reply)
+                    if sent:
+                        self._photo_context[sent.message_id] = message.photo[-1].file_id
                 else:
                     await message.reply("🤐 AI отказался отвечать на это сообщение")
             except BudgetBlocked:
@@ -3762,13 +3820,10 @@ class MoltbotHandlers:
                     reply = await self._ask_moltbot_routed(
                         sender_name, combined_text, chat_context, history, message.chat.id,
                         actor_id=message.from_user.id if not message.sender_chat else None,
+                        own_text=message.text or message.caption or "",
                     )
                 if reply and reply.strip():
-                    sent = await self._send_long_reply(message, reply)
-                    await llm_trace.link_reply(self.db, llm_trace.last_finished(), getattr(sent, "message_id", None))
-                    await self._store_bot_reply(
-                        reply, message.chat.id, sent.message_id, reply_to=message.message_id
-                    )
+                    await self._send_persona_reply(message, reply)
                 else:
                     await message.reply("🤐 AI отказался отвечать на это сообщение")
             except BudgetBlocked:
