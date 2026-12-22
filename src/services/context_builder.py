@@ -17,6 +17,12 @@ PERSONA_POST_PROMPT = (
     "Не обещай менять код, добавлять функции или запускать обновления и не ври, что что-то сделал.)"
 )
 
+# Several people often write within the same seconds, each gets a separate reply.
+ADDRESSEE_HINT = (
+    "(Сейчас отвечаешь только на сообщение ниже, его автор — {name}. Остальным, кто писал рядом, ты отвечаешь "
+    "отдельными сообщениями: не вставляй сюда ответ на их вопросы и не обращайся к ним.)"
+)
+
 _RU_WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 _RU_MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля",
               "августа", "сентября", "октября", "ноября", "декабря")
@@ -194,6 +200,8 @@ class ContextBuilder:
         if tail_parts:
             messages.append({'role': 'system', 'content': '\n\n'.join(tail_parts)})
         post_parts = [post_prompt] if post_prompt else []
+        if history:
+            post_parts.append(ADDRESSEE_HINT.format(name=sender_name))
         if clock:
             # Changes every minute, so it lives next to the current turn: the system message
             # (identity + summary) stays byte-identical all day and the provider can cache it.

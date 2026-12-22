@@ -37,7 +37,7 @@ def test_context_builder_keeps_canonical_section_and_role_order():
     assert messages[1]['content'] == 'Макс: вопрос'
     assert messages[2]['content'] == 'старый ответ'
     assert messages[-1]['content'] == 'Юра: текущий вопрос'
-    assert messages[-2]['content'] == 'POST RULES'
+    assert messages[-2]['content'].startswith('POST RULES')
 
 
 def test_memory_is_explicitly_marked_as_untrusted_data():
@@ -122,3 +122,13 @@ def test_cache_marks_without_history_or_system():
     plain = [{'role': 'user', 'content': 'привет'}]
     assert with_cache_marks(plain) == plain
     assert with_cache_marks([]) == []
+
+
+def test_reply_is_limited_to_the_current_sender():
+    def build(history):
+        return ContextBuilder({'Jarvis'}).build(
+            identity='ID', hard_rules='', chat_context='', summary='', lore='', history=history,
+            sender_name='Юра', user_text='[Гифка]', post_prompt='POST').as_messages()
+
+    assert 'его автор — Юра' in build(['[15:27] Макс: а шо за подруга?'])[-2]['content']
+    assert 'его автор' not in build(None)[-2]['content']
