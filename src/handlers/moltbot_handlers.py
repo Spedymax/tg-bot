@@ -1070,7 +1070,7 @@ class MoltbotHandlers:
             except Exception:
                 pass
 
-            await self.bot.send_message(chat_id, reply, reply_to_message_id=reply_to)
+            await self.bot.send_message(chat_id, reply, reply_to_message_id=reply_to, parse_mode=None)
             self._last_proactive_sent[chat_id] = datetime.now(timezone.utc)
             logger.info(f"MoltBot: proactive message sent to chat {chat_id}")
         except Exception as e:
@@ -1395,10 +1395,13 @@ class MoltbotHandlers:
 
     _TG_MAX_LENGTH = 4096
 
-    async def _send_long_reply(self, message, text: str):
-        """Send a reply, splitting into multiple messages if > 4096 chars."""
+    async def _send_long_reply(self, message, text: str, parse_mode: str | None = None):
+        """Send a reply, splitting into multiple messages if > 4096 chars.
+
+        Plain text by default: the bot-wide HTML mode makes Telegram reject any text with a stray "<".
+        """
         if len(text) <= self._TG_MAX_LENGTH:
-            return await message.reply(text)
+            return await message.reply(text, parse_mode=parse_mode)
         # Split on double newline, single newline, or hard cut
         chunks = []
         while text:
@@ -1415,7 +1418,7 @@ class MoltbotHandlers:
         sent = None
         for chunk in chunks:
             if chunk.strip():
-                sent = await message.reply(chunk)
+                sent = await message.reply(chunk, parse_mode=parse_mode)
         return sent
 
     async def _send_persona_reply(self, message, reply: str):
@@ -2785,7 +2788,8 @@ class MoltbotHandlers:
             await self.bot.send_message(
                 chat_id,
                 f"🎉 Правильно! Вот полный ответ:\n\n{active['answer']}\n\n"
-                f"Вопросов задано: {active['questions_count']}"
+                f"Вопросов задано: {active['questions_count']}",
+                parse_mode=None,
             )
 
     # ── Ивенты / напоминания ─────────────────────────────────────────────────
@@ -2843,7 +2847,7 @@ class MoltbotHandlers:
                     await self.db.execute_query(
                         "UPDATE reminders SET sent = TRUE WHERE id = %s", (rid,)
                     )
-                    await self.bot.send_message(chat_id, f"🔔 Напоминание: {text}")
+                    await self.bot.send_message(chat_id, f"🔔 Напоминание: {text}", parse_mode=None)
             except Exception as e:
                 logger.error(f"MoltBot: reminder loop error: {e}")
             await asyncio.sleep(60)
@@ -3071,7 +3075,8 @@ class MoltbotHandlers:
                 return
             await message.reply(
                 f"🏳️ Сдаётесь! Вот ответ:\n\n{active['answer']}\n\n"
-                f"Вопросов было задано: {active.get('questions_count', 0)}"
+                f"Вопросов было задано: {active.get('questions_count', 0)}",
+                parse_mode=None,
             )
 
         @router.message(Command(commands=['ивент', 'напомни', 'event', 'remind']))
@@ -3086,7 +3091,7 @@ class MoltbotHandlers:
             parsed = await self._parse_reminder(parts[1])
             if not parsed or 'error' in parsed or not parsed.get('remind_at'):
                 reason = (parsed or {}).get('error', '')
-                await waiting.edit_text(f"🤷 Не понял, когда напомнить. {reason}".strip())
+                await waiting.edit_text(f"🤷 Не понял, когда напомнить. {reason}".strip(), parse_mode=None)
                 return
             try:
                 remind_at = datetime.strptime(parsed['remind_at'], '%Y-%m-%d %H:%M')
@@ -3099,7 +3104,8 @@ class MoltbotHandlers:
                 (message.chat.id, text, remind_at)
             )
             await waiting.edit_text(
-                f"✅ Напомню {remind_at.strftime('%d.%m.%Y в %H:%M')}: {text}"
+                f"✅ Напомню {remind_at.strftime('%d.%m.%Y в %H:%M')}: {text}",
+                parse_mode=None,
             )
 
         @router.message(Command(commands=['ивенты', 'events']))
@@ -3113,7 +3119,7 @@ class MoltbotHandlers:
                 await message.reply("📅 Нет запланированных ивентов.")
                 return
             lines = [f"#{rid} • {dt.strftime('%d.%m %H:%M')} — {txt}" for rid, dt, txt in rows]
-            await message.reply("📅 Запланировано:\n" + "\n".join(lines))
+            await message.reply("📅 Запланировано:\n" + "\n".join(lines), parse_mode=None)
 
         @router.message(Command(commands=['ивент_удали', 'event_del']))
         async def handle_event_delete(message: Message):
@@ -3283,7 +3289,7 @@ class MoltbotHandlers:
                 logger.info(f"MoltBot: memory_clear {scope} for chat {chat_id} by {message.from_user.id}")
                 await message.reply("🧠 Стёрто: " + "; ".join(removed) + ".")
             except Exception as e:
-                await message.reply(f"Ошибка: {e}")
+                await message.reply(f"Ошибка: {e}", parse_mode=None)
 
         @router.message(Command(commands=['memory_pin', 'память_закрепи', 'закрепи']))
         async def handle_memory_pin(message: Message):
@@ -3292,7 +3298,7 @@ class MoltbotHandlers:
                 return
             text = (message.text or "").split(maxsplit=1)
             if len(text) < 2 or not text[1].strip():
-                await message.reply("Что закрепить? `/память_закрепи <внутряк одной строкой>`")
+                await message.reply("Что закрепить? `/память_закрепи <внутряк одной строкой>`", parse_mode=None)
                 return
             chat_id = self._admin_chat(message)
             arg = text[1].strip()
@@ -3310,7 +3316,7 @@ class MoltbotHandlers:
             lines = _lore_lines(chat_id)
             lines.append(entry)
             _save_lore_lines(lines, chat_id)
-            await message.reply(f"📌 Закреплено ({len(lines)} всего): {entry}")
+            await message.reply(f"📌 Закреплено ({len(lines)} всего): {entry}", parse_mode=None)
 
         @router.message(Command(commands=['memory_unpin', 'память_открепи', 'открепи']))
         async def handle_memory_unpin(message: Message):
@@ -3324,7 +3330,7 @@ class MoltbotHandlers:
             arg = (message.text or "").split(maxsplit=1)
             if len(arg) < 2 or not arg[1].strip().isdigit():
                 listing = "\n".join(f"{i+1}. {ln}" for i, ln in enumerate(lines))
-                await message.reply(f"Какой открепить? `/память_открепи <номер>`\n\n{listing}")
+                await message.reply(f"Какой открепить? `/память_открепи <номер>`\n\n{listing}", parse_mode=None)
                 return
             idx = int(arg[1].strip()) - 1
             if idx < 0 or idx >= len(lines):
@@ -3332,7 +3338,7 @@ class MoltbotHandlers:
                 return
             removed = lines.pop(idx)
             _save_lore_lines(lines, self._admin_chat(message))
-            await message.reply(f"🗑 Откреплено: {removed}")
+            await message.reply(f"🗑 Откреплено: {removed}", parse_mode=None)
 
         @router.message_reaction()
         async def handle_reaction_update(event: MessageReactionUpdated):
@@ -3378,7 +3384,7 @@ class MoltbotHandlers:
                 f"память v2 [{data.get('memory_mode') or 'off'}]: {mem_ids or '—'}{mem_lines}\n"
                 f"фидбек: {' '.join(v for v, _ in fb) or '—'}"
             )
-            await self._send_long_reply(message, html.escape(text))
+            await self._send_long_reply(message, text)
 
         @router.message(Command(commands=['ai_stats']))
         async def handle_ai_stats(message: Message):
@@ -3477,7 +3483,7 @@ class MoltbotHandlers:
             body = "\n\n".join(f"<b>{html.escape(k)}</b>\n" + "\n".join(v) for k, v in groups.items())
             head = (f"🧠 Memory v2 — режим <b>{MEMORY_V2_MODE}</b>, {len(items)} записей.\n"
                     "Источники: /mem_show id · забыть: /mem_forget id · исправить: /mem_fix id текст\n\n")
-            await self._send_long_reply(message, head + body)
+            await self._send_long_reply(message, head + body, parse_mode="HTML")
 
         @router.message(Command(commands=['mem_lore']))
         async def handle_mem_lore(message: Message):
@@ -3490,7 +3496,7 @@ class MoltbotHandlers:
                 return
             lines = [f"{'✅' if it['ready'] else '🕓'} #{it['id']} {it['text']} — упоминаний {it['mentions']}, "
                      f"людей {it['people']}, дней {it['days']}" for it in items]
-            await self._send_long_reply(message, html.escape(
+            await self._send_long_reply(message, (
                 "Кандидаты в легенды (✅ = 3 упоминания, 2 человека, 2 разных дня):\n" + "\n".join(lines)
                 + "\n\nЗакрепить: /mem_pin id"))
 
@@ -3500,7 +3506,7 @@ class MoltbotHandlers:
                 return
             arg = (message.text or "").split(maxsplit=1)
             if len(arg) < 2 or not arg[1].strip().lstrip("#").isdigit():
-                await message.reply("Какую? /mem_pin <id> (список: /mem_lore)")
+                await message.reply("Какую? /mem_pin <id> (список: /mem_lore)", parse_mode=None)
                 return
             item = await self._get_memory_store().mark_pinned(
                 self._admin_chat(message), int(arg[1].strip().lstrip("#")), message.from_user.id)
@@ -3518,7 +3524,7 @@ class MoltbotHandlers:
                 return
             arg = (message.text or "").split(maxsplit=1)
             if len(arg) < 2 or not arg[1].strip().lstrip("#").isdigit():
-                await message.reply("Какую? /mem_show <id>")
+                await message.reply("Какую? /mem_show <id>", parse_mode=None)
                 return
             item, evidence, history = await self._get_memory_store().get(self._admin_chat(message), int(arg[1].strip().lstrip("#")))
             if not item:
@@ -3526,7 +3532,7 @@ class MoltbotHandlers:
                 return
             ev = "\n".join(f"{self._format_ts(ts)} {n}: {t[:200]}" for n, t, ts in evidence) or "(сообщения удалены)"
             hist = "\n".join(f"{ts:%d.%m %H:%M} {a}" for a, _, ts in history)
-            await self._send_long_reply(message, html.escape(
+            await self._send_long_reply(message, (
                 f"{_fmt_item(item)}\nстатус: {item['status']}, тип утверждения: {item['claim_type']}, "
                 f"создано: {item['created_by']}, использовано: {item['use_count']}\n\nИсточники:\n{ev}\n\nИстория:\n{hist}"))
 
@@ -3536,7 +3542,7 @@ class MoltbotHandlers:
                 return
             arg = (message.text or "").split(maxsplit=1)
             if len(arg) < 2 or not arg[1].strip().lstrip("#").isdigit():
-                await message.reply("Какую? /mem_forget <id>")
+                await message.reply("Какую? /mem_forget <id>", parse_mode=None)
                 return
             ok = await self._get_memory_store().forget(self._admin_chat(message), int(arg[1].strip().lstrip("#")), message.from_user.id)
             await message.reply("🗑 Забыто (в аудите осталось)." if ok else "Нет такой активной записи.")
@@ -3547,7 +3553,7 @@ class MoltbotHandlers:
                 return
             parts = (message.text or "").split(maxsplit=2)
             if len(parts) < 3 or not parts[1].lstrip("#").isdigit():
-                await message.reply("Как? /mem_fix <id> <правильный текст>")
+                await message.reply("Как? /mem_fix <id> <правильный текст>", parse_mode=None)
                 return
             new_id = await self._get_memory_store().correct(
                 self._admin_chat(message), int(parts[1].lstrip("#")), parts[2].strip(), message.from_user.id)

@@ -85,12 +85,27 @@ def _sender(item, menu="(…\nстикер 9: кот\nгифка 9: кот)"):
 def test_text_and_sticker_are_sent_and_stored():
     h, msg = _sender(("sticker", "FILE", "кот")), _reply_msg()
     sent = asyncio.run(h._send_persona_reply(msg, "на [стикер 9]"))
-    msg.reply.assert_awaited_once_with("на")
+    msg.reply.assert_awaited_once_with("на", parse_mode=None)
     msg.reply_sticker.assert_awaited_once_with("FILE")
     h._library.get.assert_awaited_once_with(-100, 9)
     h._library.mark_sent.assert_awaited_once_with(9)
     stored = [v for c in h.db.execute_query.call_args_list for v in c.args[1]]
     assert sent.message_id == 50 and "на" in stored and "[стикер 9: кот]" in stored
+
+
+def test_reply_with_angle_brackets_goes_out_as_plain_text():
+    """The bot defaults to HTML, where Telegram refuses a stray "<"."""
+    from aiogram import Bot
+    from aiogram.client.default import DefaultBotProperties
+    from aiogram.methods import SendMessage
+    h, msg = _sender(None), _reply_msg()
+    asyncio.run(h._send_persona_reply(msg, "если ммр < 1000 <-- ты"))
+    text, kw = msg.reply.call_args.args[0], msg.reply.call_args.kwargs
+    assert text == "если ммр < 1000 <-- ты"
+    bot = Bot("1:a", default=DefaultBotProperties(parse_mode="HTML"))
+    prepare = lambda v: bot.session.prepare_value(v, bot=bot, files={})
+    assert prepare(SendMessage(chat_id=1, text=text).parse_mode) == "HTML"
+    assert prepare(SendMessage(chat_id=1, text=text, **kw).parse_mode) is None
 
 
 def test_gif_alone_sends_no_text():
